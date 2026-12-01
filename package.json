@@ -17,13 +17,19 @@
     "appId": "com.peihenglu.better-moodle-marking",
     "productName": "Better Moodle Marking",
     "electronDist": "node_modules/electron/dist",
+    "npmRebuild": false,
+    "electronLanguages": [
+      "en",
+      "en_GB"
+    ],
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*"
     ],
     "fileAssociations": [
       {
