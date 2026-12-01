@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Build & Electron packaging outputs
+dist/
+dist-electron/
+release/
+out/
+build/
+*.app/
+*.dmg
+*.zip
+*.blockmap
+
+# TypeScript & Vite caches
+*.tsbuildinfo
+.vite/
+.cache/
+
+# Test & coverage
+coverage/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Temporary files
+*.tmp
+.markpdf-tmp-*.pdf
+
+# macOS / OS files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+
+# Editors / IDEs
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~

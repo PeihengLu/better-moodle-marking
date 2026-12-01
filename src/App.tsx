@@ -1,0 +1,1451 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  FolderPdfEntry,
+  MarkAnnotation,
+  MarkType,
+  PageMetrics,
+  PinPosition,
+  REVIEW_GRADES,
+  ReviewGrade,
+  createAnnotationId,
+} from './types/annotations';
+import {
+  loadPdfAndAnnotations,
+  readReviewGradeFromPdfBytes,
+  saveAnnotationsToPdf,
+} from './lib/pdfCodec';
+import { PdfPageView } from './components/PdfPageView';
+import { Toolbar } from './components/Toolbar';
+import { Sidebar } from './components/Sidebar';
+import { MoodleHubModal, MoodleHubTab } from './components/MoodleHubModal';
+import { StudentGradePanel } from './components/StudentGradePanel';
+import type {
+  MoodleAssignment,
+  MoodleCourse,
+  MoodleGroup,
+  MoodleStudentGradeInfo,
+} from './types/electron';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const DEFAULT_MARK_SIZE_A4 = 30; // pt on A4
+const DEFAULT_COMMENT_WIDTH_A4 = 180; // pt on A4
+const DEFAULT_COMMENT_FONT_A4 = 14; // pt on A4
+const DEFAULT_REVIEW_FONT_A4 = 20; // pt on A4
+const MAX_HISTORY = 80;
+
+function estimateReviewBox(
+  grade: ReviewGrade,
+  fontSizeA4: number,
+  a4Scale: number
+): { width: number; height: number } {
+  const fontPt = fontSizeA4 * a4Scale;
+  const approxTextWidth = grade.length * fontPt * 0.62;
+  const padX = 20 * a4Scale;
+  const padY = 12 * a4Scale;
+  return {
+    width: Math.max(95 * a4Scale, approxTextWidth + padX * 2),
+    height: fontPt * 1.25 + padY * 2,
+  };
+}
+
+export const App: React.FC = () => {
+  const [filePath, setFilePath] = useState<string | null>(null);
+  const [folderPath, setFolderPath] = useState<string | null>(null);
+  const [folderFiles, setFolderFiles] = useState<FolderPdfEntry[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [gradePanelOpen, setGradePanelOpen] = useState(false);
+  const [moodleHubOpen, setMoodleHubOpen] = useState(false);
+  const [moodleHubTab, setMoodleHubTab] = useState<MoodleHubTab>('pull');
+
+  // Shared Moodle state (loaded once, reused across PDF switches)
+  const [moodleConfigured, setMoodleConfigured] = useState(false);
+  const [markingRootDir, setMarkingRootDir] = useState('');
+  const [moodleUserId, setMoodleUserId] = useState(0);
+  const [moodleCourses, setMoodleCourses] = useState<MoodleCourse[]>([]);
+  const [moodleCourseId, setMoodleCourseId] = useState(0);
+  const [moodleAssignments, setMoodleAssignments] = useState<MoodleAssignment[]>(
+    []
+  );
+  const [moodleAssignmentId, setMoodleAssignmentId] = useState(0);
+  const [moodleGroups, setMoodleGroups] = useState<MoodleGroup[]>([]);
+  const [moodleGroupId, setMoodleGroupId] = useState(0);
+  const [moodleStudents, setMoodleStudents] = useState<MoodleStudentGradeInfo[]>(
+    []
+  );
+  const [loadingMoodleCourses, setLoadingMoodleCourses] = useState(false);
+  const [loadingMoodleStudents, setLoadingMoodleStudents] = useState(false);
+  const defaultAssignIdRef = useRef<number | undefined>(undefined);
+  const [fileReviewGrades, setFileReviewGrades] = useState<
+    Record<string, ReviewGrade | null>
+  >({});
+  const [isScanningGrades, setIsScanningGrades] = useState(false);
+
+  const originalBytesRef = useRef<Uint8Array | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pageMetrics, setPageMetrics] = useState<PageMetrics[]>([]);
+
+  const [annotations, setAnnotations] = useState<MarkAnnotation[]>([]);
+  const [undoStack, setUndoStack] = useState<MarkAnnotation[][]>([]);
+  const [redoStack, setRedoStack] = useState<MarkAnnotation[][]>([]);
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [pin, setPin] = useState<PinPosition | null>(null);
+  const hoverPosRef = useRef<PinPosition | null>(null);
+
+  const [activeColor, setActiveColor] = useState('#dc2626');
+  const [defaultFontSizeA4, setDefaultFontSizeA4] = useState(
+    DEFAULT_COMMENT_FONT_A4
+  );
+  const [zoom, setZoom] = useState(1);
+  const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(() => {
+    const saved = window.localStorage.getItem('markpdf-theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    return 'system';
+  });
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const annotationsRef = useRef<MarkAnnotation[]>(annotations);
+  annotationsRef.current = annotations;
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 2000);
+  }, []);
+
+  const resolvedTheme: 'light' | 'dark' =
+    themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode;
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+    window.localStorage.setItem('markpdf-theme', themeMode);
+    window.markpdf?.setThemeSource(themeMode);
+  }, [resolvedTheme, themeMode]);
+
+  const handleCycleTheme = useCallback(() => {
+    setThemeMode((curr) => {
+      if (curr === 'system') return systemDark ? 'light' : 'dark';
+      if (curr === 'dark') return 'light';
+      return 'system';
+    });
+  }, [systemDark]);
+
+  const fileName = useMemo(() => {
+    if (!filePath) return null;
+    const parts = filePath.split(/[/\\]/);
+    return parts[parts.length - 1] || filePath;
+  }, [filePath]);
+
+  const loadMoodleContext = useCallback(async () => {
+    if (!window.markpdf?.moodle) return;
+    const cfg = await window.markpdf.moodle.loadConfig();
+    const configured = Boolean(cfg.baseUrl && cfg.mobileToken);
+    setMoodleConfigured(configured);
+    if (cfg.markingRootDir) {
+      setMarkingRootDir(cfg.markingRootDir);
+    }
+    defaultAssignIdRef.current = cfg.defaultAssignmentId;
+    if (!configured) return;
+
+    setLoadingMoodleCourses(true);
+    try {
+      const res = await window.markpdf.moodle.listCourses();
+      setMoodleUserId(res.userid);
+      setMoodleCourses(res.courses);
+      if (res.courses.length > 0) {
+        setSidebarOpen(true);
+        const match =
+          cfg.defaultCourseId &&
+          res.courses.find((c) => c.id === cfg.defaultCourseId);
+        setMoodleCourseId(match ? match.id : res.courses[0].id);
+      }
+    } catch {
+      // ignore initial background failure; Setup tab shows details
+    } finally {
+      setLoadingMoodleCourses(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMoodleContext();
+  }, [loadMoodleContext]);
+
+  useEffect(() => {
+    if (!moodleCourseId || !window.markpdf?.moodle) return;
+    window.markpdf.moodle.saveConfig({ defaultCourseId: moodleCourseId });
+
+    (async () => {
+      const [assignsRes, groupsRes] = await Promise.allSettled([
+        window.markpdf!.moodle.listAssignments(moodleCourseId),
+        window.markpdf!.moodle.listCourseGroups(moodleCourseId),
+      ]);
+
+      setMoodleGroups(groupsRes.status === 'fulfilled' ? groupsRes.value : []);
+      setMoodleGroupId(0);
+
+      if (assignsRes.status === 'fulfilled') {
+        const list = assignsRes.value;
+        setMoodleAssignments(list);
+        if (list.length > 0) {
+          const pref =
+            defaultAssignIdRef.current &&
+            list.find((a) => a.id === defaultAssignIdRef.current);
+          setMoodleAssignmentId(pref ? pref.id : list[0].id);
+        } else {
+          setMoodleAssignmentId(0);
+          setMoodleStudents([]);
+        }
+      }
+    })();
+  }, [moodleCourseId]);
+
+  useEffect(() => {
+    if (!moodleCourseId || !moodleAssignmentId || !window.markpdf?.moodle) {
+      return;
+    }
+    defaultAssignIdRef.current = moodleAssignmentId;
+    window.markpdf.moodle.saveConfig({
+      defaultAssignmentId: moodleAssignmentId,
+    });
+    setLoadingMoodleStudents(true);
+    (async () => {
+      try {
+        const list = await window.markpdf!.moodle.getAssignmentStudents(
+          moodleCourseId,
+          moodleAssignmentId
+        );
+        setMoodleStudents(list);
+      } catch {
+        setMoodleStudents([]);
+      } finally {
+        setLoadingMoodleStudents(false);
+      }
+    })();
+  }, [moodleCourseId, moodleAssignmentId]);
+
+  useEffect(() => {
+    const title = fileName
+      ? `${fileName}${isDirty ? ' — Edited' : ''} — MarkPDF`
+      : 'MarkPDF';
+    document.title = title;
+    window.markpdf?.setWindowTitle(title);
+  }, [fileName, isDirty]);
+
+  const activeReviewAnnotation = useMemo(
+    () => annotations.find((a) => a.type === 'review') ?? null,
+    [annotations]
+  );
+
+  // Keep sidebar grade status in sync with undo/redo/delete on the open file
+  useEffect(() => {
+    if (!filePath) return;
+    const cur = activeReviewAnnotation?.reviewGrade ?? null;
+    setFileReviewGrades((prev) =>
+      prev[filePath] === cur ? prev : { ...prev, [filePath]: cur }
+    );
+  }, [activeReviewAnnotation, filePath]);
+
+  const selectedAnnotation = useMemo(
+    () => annotations.find((a) => a.id === selectedId) ?? null,
+    [annotations, selectedId]
+  );
+
+  // Displayed font size in toolbar reflects selected text/review annotation if any
+  const toolbarFontSizeA4 =
+    selectedAnnotation &&
+    (selectedAnnotation.type === 'text' || selectedAnnotation.type === 'review') &&
+    selectedAnnotation.fontSizeA4
+      ? selectedAnnotation.fontSizeA4
+      : defaultFontSizeA4;
+
+  const commitAnnotations = useCallback(
+    (updater: (prev: MarkAnnotation[]) => MarkAnnotation[]) => {
+      setAnnotations((prev) => {
+        const next = updater(prev);
+        setUndoStack((stack) => [...stack.slice(-(MAX_HISTORY - 1)), prev]);
+        setRedoStack([]);
+        setIsDirty(true);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const previous = stack[stack.length - 1];
+      setRedoStack((r) => [...r, annotationsRef.current]);
+      setAnnotations(previous);
+      setIsDirty(true);
+      setEditingId(null);
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const next = stack[stack.length - 1];
+      setUndoStack((u) => [...u, annotationsRef.current]);
+      setAnnotations(next);
+      setIsDirty(true);
+      setEditingId(null);
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const openPdfFromBytes = useCallback(
+    async (bytes: Uint8Array, pathLabel: string | null) => {
+      try {
+        // Destroy previous pdf.js document
+        setPdfDoc((prev) => {
+          if (prev) prev.destroy().catch(() => {});
+          return null;
+        });
+
+        const { annotations: loadedAnns, cleanDisplayBytes, pageMetrics: metrics } =
+          await loadPdfAndAnnotations(bytes);
+
+        originalBytesRef.current = new Uint8Array(bytes);
+
+        const loadingTask = pdfjsLib.getDocument({
+          data: cleanDisplayBytes,
+        });
+        const doc = await loadingTask.promise;
+
+        setPdfDoc(doc);
+        setPageMetrics(metrics);
+        setAnnotations(loadedAnns);
+        setUndoStack([]);
+        setRedoStack([]);
+        setSelectedId(null);
+        setEditingId(null);
+        setPin(null);
+        hoverPosRef.current = null;
+        setFilePath(pathLabel);
+        setIsDirty(false);
+        if (moodleConfigured) {
+          setGradePanelOpen(true);
+        }
+
+        if (pathLabel) {
+          const loadedReview =
+            loadedAnns.find((a) => a.type === 'review')?.reviewGrade ?? null;
+          setFileReviewGrades((prev) => ({ ...prev, [pathLabel]: loadedReview }));
+        }
+
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0;
+        }
+
+        if (loadedAnns.length > 0) {
+          showToast(`Loaded ${loadedAnns.length} editable mark${loadedAnns.length === 1 ? '' : 's'}`);
+        }
+      } catch (err) {
+        console.error('Failed to open PDF:', err);
+        showToast('Failed to open PDF');
+      }
+    },
+    [moodleConfigured, showToast]
+  );
+
+  const openPdfPath = useCallback(
+    async (targetPath: string, force = false) => {
+      if (!window.markpdf) return;
+      if (!force && isDirty && filePath && filePath !== targetPath) {
+        const shouldSave = window.confirm(
+          `Save changes to "${fileName}" before opening the next PDF?\n\nClick OK to save first, or Cancel to discard changes.`
+        );
+        if (shouldSave && originalBytesRef.current) {
+          try {
+            const outBytes = await saveAnnotationsToPdf(
+              originalBytesRef.current,
+              annotationsRef.current
+            );
+            await window.markpdf.writeFile(filePath, outBytes);
+            const savedReview =
+              annotationsRef.current.find((a) => a.type === 'review')
+                ?.reviewGrade ?? null;
+            setFileReviewGrades((prev) => ({
+              ...prev,
+              [filePath]: savedReview,
+            }));
+          } catch (err) {
+            console.error('Failed to save before switching:', err);
+          }
+        }
+      }
+
+      const raw = await window.markpdf.readFile(targetPath);
+      const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      await openPdfFromBytes(bytes, targetPath);
+    },
+    [fileName, filePath, isDirty, openPdfFromBytes]
+  );
+
+  const handleOpenFileDialog = useCallback(async () => {
+    if (!window.markpdf) return;
+    const chosen = await window.markpdf.openFileDialog();
+    if (chosen) {
+      await openPdfPath(chosen);
+    }
+  }, [openPdfPath]);
+
+  const scanFolderReviewGrades = useCallback(async (files: FolderPdfEntry[]) => {
+    if (!window.markpdf) return;
+    setIsScanningGrades(true);
+    const nextMap: Record<string, ReviewGrade | null> = {};
+    // Scan in small batches so the UI stays responsive
+    const batchSize = 6;
+    for (let i = 0; i < files.length; i += batchSize) {
+      const batch = files.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (f) => {
+          try {
+            const raw = await window.markpdf!.readFile(f.path);
+            const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+            nextMap[f.path] = await readReviewGradeFromPdfBytes(bytes);
+          } catch {
+            nextMap[f.path] = null;
+          }
+        })
+      );
+      setFileReviewGrades((prev) => ({ ...prev, ...nextMap }));
+    }
+    setIsScanningGrades(false);
+  }, []);
+
+  const handleOpenFolderPath = useCallback(
+    async (targetFolderPath: string, pulledGroupId?: number) => {
+      if (!window.markpdf) return;
+      if (pulledGroupId !== undefined) {
+        setMoodleGroupId(pulledGroupId);
+      }
+      const res = await window.markpdf.scanFolder(targetFolderPath);
+      setFolderPath(res.folderPath);
+      setFolderFiles(res.files);
+      setFileReviewGrades({});
+      setSidebarOpen(true);
+      if (res.files.length > 0) {
+        scanFolderReviewGrades(res.files);
+        await openPdfPath(res.files[0].path);
+      } else {
+        showToast('No PDF files found in folder');
+      }
+    },
+    [openPdfPath, scanFolderReviewGrades, showToast]
+  );
+
+  // Sync sidebar folder automatically when Course / Assignment / Group changes
+  const filePathRef = useRef<string | null>(null);
+  filePathRef.current = filePath;
+
+  useEffect(() => {
+    if (
+      !window.markpdf?.moodle ||
+      !markingRootDir ||
+      !moodleCourseId ||
+      !moodleAssignmentId
+    ) {
+      return;
+    }
+    const course = moodleCourses.find((c) => c.id === moodleCourseId);
+    const assignment = moodleAssignments.find((a) => a.id === moodleAssignmentId);
+    if (!course || !assignment) return;
+
+    const group = moodleGroupId
+      ? moodleGroups.find((g) => g.id === moodleGroupId)
+      : undefined;
+
+    let cancelled = false;
+    (async () => {
+      const targetPath =
+        await window.markpdf!.moodle.getSubmissionFolderPath({
+          rootDir: markingRootDir,
+          courseShortname: course.shortname,
+          assignmentName: assignment.name,
+          groupName: group?.name,
+        });
+      if (cancelled) return;
+      const res = await window.markpdf!.scanFolder(targetPath);
+      if (cancelled) return;
+      setFolderPath(res.folderPath);
+      setFolderFiles(res.files);
+      setFileReviewGrades({});
+      if (res.files.length > 0) {
+        scanFolderReviewGrades(res.files);
+        const cur = filePathRef.current;
+        if (!cur || !res.files.some((f) => f.path === cur)) {
+          await openPdfPath(res.files[0].path);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    markingRootDir,
+    moodleCourseId,
+    moodleAssignmentId,
+    moodleGroupId,
+    moodleCourses,
+    moodleAssignments,
+    moodleGroups,
+    openPdfPath,
+    scanFolderReviewGrades,
+  ]);
+
+  const handleOpenFolderDialog = useCallback(async () => {
+    if (!window.markpdf) return;
+    const res = await window.markpdf.openFolderDialog();
+    if (!res) return;
+    setFolderPath(res.folderPath);
+    setFolderFiles(res.files);
+    setFileReviewGrades({});
+    setSidebarOpen(true);
+    if (res.files.length > 0) {
+      scanFolderReviewGrades(res.files);
+      await openPdfPath(res.files[0].path);
+    } else {
+      showToast('No PDF files found in folder');
+    }
+  }, [openPdfPath, scanFolderReviewGrades, showToast]);
+
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!originalBytesRef.current || !filePath || !window.markpdf) return false;
+    setIsSaving(true);
+    try {
+      const updatedBytes = await saveAnnotationsToPdf(
+        originalBytesRef.current,
+        annotationsRef.current
+      );
+      await window.markpdf.writeFile(filePath, updatedBytes);
+      originalBytesRef.current = updatedBytes;
+      setIsDirty(false);
+      const savedReview =
+        annotationsRef.current.find((a) => a.type === 'review')?.reviewGrade ??
+        null;
+      setFileReviewGrades((prev) => ({ ...prev, [filePath]: savedReview }));
+      showToast('Saved to PDF');
+      return true;
+    } catch (err) {
+      console.error('Failed to save PDF:', err);
+      showToast('Error saving PDF');
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  }, [filePath, showToast]);
+
+  const handleSaveAs = useCallback(async () => {
+    if (!originalBytesRef.current || !window.markpdf) return;
+    setIsSaving(true);
+    try {
+      const updatedBytes = await saveAnnotationsToPdf(
+        originalBytesRef.current,
+        annotationsRef.current
+      );
+      const savedPath = await window.markpdf.saveAsDialog(
+        filePath ?? 'marked.pdf',
+        updatedBytes
+      );
+      if (savedPath) {
+        originalBytesRef.current = updatedBytes;
+        setFilePath(savedPath);
+        setIsDirty(false);
+        const savedReview =
+          annotationsRef.current.find((a) => a.type === 'review')
+            ?.reviewGrade ?? null;
+        setFileReviewGrades((prev) => ({ ...prev, [savedPath]: savedReview }));
+        showToast('Saved copy');
+      }
+    } catch (err) {
+      console.error('Save As failed:', err);
+      showToast('Error saving copy');
+    } finally {
+      setIsSaving(false);
+    }
+  }, [filePath, showToast]);
+
+  const currentStudentFilePaths = useMemo(() => {
+    if (!filePath) return [];
+    const currentEntry = folderFiles.find((f) => f.path === filePath);
+    if (!currentEntry) return [filePath];
+    const lastSlash = currentEntry.relativePath.lastIndexOf('/');
+    if (lastSlash < 0) return [filePath];
+    const parentDir = currentEntry.relativePath.slice(0, lastSlash);
+    const siblings = folderFiles
+      .filter((f) => {
+        const idx = f.relativePath.lastIndexOf('/');
+        return idx >= 0 && f.relativePath.slice(0, idx) === parentDir;
+      })
+      .map((f) => f.path);
+    return siblings.length > 0 ? siblings : [filePath];
+  }, [filePath, folderFiles]);
+
+  const nextStudentFirstFilePath = useMemo(() => {
+    if (!filePath || folderFiles.length === 0) return null;
+    const currentSet = new Set(currentStudentFilePaths);
+    const curIdx = folderFiles.findIndex((f) => f.path === filePath);
+    if (curIdx < 0) return null;
+    for (let i = curIdx + 1; i < folderFiles.length; i++) {
+      if (!currentSet.has(folderFiles[i].path)) {
+        return folderFiles[i].path;
+      }
+    }
+    return null;
+  }, [currentStudentFilePaths, filePath, folderFiles]);
+
+  const handleStepFile = useCallback(
+    async (delta: number) => {
+      if (folderFiles.length === 0 || !filePath) return;
+      const idx = folderFiles.findIndex((f) => f.path === filePath);
+      if (idx < 0) return;
+      const nextIdx = idx + delta;
+      if (nextIdx >= 0 && nextIdx < folderFiles.length) {
+        await openPdfPath(folderFiles[nextIdx].path);
+      }
+    },
+    [filePath, folderFiles, openPdfPath]
+  );
+
+  // Resolve target position (prefer clicked pin; fallback to last hovered position; fallback to page 1 center)
+  const resolveTargetPosition = useCallback((): PinPosition | null => {
+    if (pageMetrics.length === 0) return null;
+    if (pin && pageMetrics[pin.pageIndex]) return pin;
+    if (hoverPosRef.current && pageMetrics[hoverPosRef.current.pageIndex]) {
+      return hoverPosRef.current;
+    }
+    const p0 = pageMetrics[0];
+    return { pageIndex: 0, x: p0.width * 0.5, y: p0.height * 0.25 };
+  }, [pageMetrics, pin]);
+
+  const addMarkAtTarget = useCallback(
+    (type: MarkType) => {
+      if (pageMetrics.length === 0) return;
+
+      // If no active pin and a mark is selected, convert it in place
+      if (
+        !pin &&
+        selectedAnnotation &&
+        (selectedAnnotation.type === 'tick' ||
+          selectedAnnotation.type === 'half-tick' ||
+          selectedAnnotation.type === 'cross')
+      ) {
+        commitAnnotations((prev) =>
+          prev.map((a) => (a.id === selectedAnnotation.id ? { ...a, type } : a))
+        );
+        return;
+      }
+
+      const target = resolveTargetPosition();
+      if (!target) return;
+      const metrics = pageMetrics[target.pageIndex];
+      const size = DEFAULT_MARK_SIZE_A4 * metrics.a4Scale;
+      const x = Math.max(0, Math.min(metrics.width - size, target.x - size / 2));
+      const y = Math.max(0, Math.min(metrics.height - size, target.y - size / 2));
+
+      const newAnn: MarkAnnotation = {
+        id: createAnnotationId(),
+        type,
+        pageIndex: target.pageIndex,
+        x,
+        y,
+        width: size,
+        height: size,
+        color: activeColor,
+      };
+
+      commitAnnotations((prev) => [...prev, newAnn]);
+      setSelectedId(newAnn.id);
+      setEditingId(null);
+      setPin(null);
+    },
+    [
+      activeColor,
+      commitAnnotations,
+      pageMetrics,
+      pin,
+      resolveTargetPosition,
+      selectedAnnotation,
+    ]
+  );
+
+  const addCommentAtTarget = useCallback(() => {
+    const target = resolveTargetPosition();
+    if (!target) return;
+    const metrics = pageMetrics[target.pageIndex];
+    const width = Math.min(
+      metrics.width * 0.65,
+      DEFAULT_COMMENT_WIDTH_A4 * metrics.a4Scale
+    );
+    const height = Math.max(
+      28 * metrics.a4Scale,
+      defaultFontSizeA4 * 1.9 * metrics.a4Scale
+    );
+    const x = Math.max(0, Math.min(metrics.width - width, target.x));
+    const y = Math.max(0, Math.min(metrics.height - height, target.y - height * 0.3));
+
+    const newAnn: MarkAnnotation = {
+      id: createAnnotationId(),
+      type: 'text',
+      pageIndex: target.pageIndex,
+      x,
+      y,
+      width,
+      height,
+      color: activeColor,
+      text: '',
+      fontSizeA4: defaultFontSizeA4,
+    };
+
+    commitAnnotations((prev) => [...prev, newAnn]);
+    setSelectedId(newAnn.id);
+    setEditingId(newAnn.id);
+    setPin(null);
+  }, [
+    activeColor,
+    commitAnnotations,
+    defaultFontSizeA4,
+    pageMetrics,
+    resolveTargetPosition,
+  ]);
+
+  const setOverallReview = useCallback(
+    (grade: ReviewGrade) => {
+      if (pageMetrics.length === 0) return;
+      const existing = annotationsRef.current.find((a) => a.type === 'review');
+
+      // Clicking the already-active review toggles it off (marks back to Ungraded)
+      if (existing && existing.reviewGrade === grade) {
+        commitAnnotations((prev) => prev.filter((a) => a.id !== existing.id));
+        if (selectedId === existing.id) setSelectedId(null);
+        if (filePath) {
+          setFileReviewGrades((prev) => ({ ...prev, [filePath]: null }));
+        }
+        return;
+      }
+
+      if (grade === 'None') {
+        // Hidden placeholder for below-A graded submissions (no visible stamp)
+        if (existing) {
+          commitAnnotations((prev) =>
+            prev.map((a) =>
+              a.id === existing.id
+                ? { ...a, reviewGrade: 'None' }
+                : a
+            )
+          );
+        } else {
+          const newAnn: MarkAnnotation = {
+            id: createAnnotationId(),
+            type: 'review',
+            pageIndex: 0,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            color: activeColor,
+            reviewGrade: 'None',
+          };
+          commitAnnotations((prev) => [...prev, newAnn]);
+        }
+        setSelectedId(null);
+        setEditingId(null);
+        if (filePath) {
+          setFileReviewGrades((prev) => ({ ...prev, [filePath]: 'None' }));
+        }
+        return;
+      }
+
+      if (existing) {
+        const metrics = pageMetrics[existing.pageIndex] ?? pageMetrics[0];
+        const fontA4 = existing.fontSizeA4 ?? DEFAULT_REVIEW_FONT_A4;
+        const { width, height } = estimateReviewBox(grade, fontA4, metrics.a4Scale);
+        // If upgrading from a hidden placeholder ('None'), place at top-right of Page 1
+        const wasPlaceholder = existing.reviewGrade === 'None' || existing.width <= 0;
+        const margin = 22 * metrics.a4Scale;
+        const nextX = wasPlaceholder
+          ? Math.max(0, metrics.width - width - margin)
+          : Math.max(
+              0,
+              Math.min(metrics.width - width, existing.x + existing.width - width)
+            );
+        const nextY = wasPlaceholder
+          ? Math.min(metrics.height - height, margin)
+          : existing.y;
+
+        commitAnnotations((prev) =>
+          prev.map((a) =>
+            a.id === existing.id
+              ? {
+                  ...a,
+                  reviewGrade: grade,
+                  color: activeColor,
+                  x: nextX,
+                  y: nextY,
+                  width,
+                  height,
+                  fontSizeA4: fontA4,
+                }
+              : a
+          )
+        );
+        setSelectedId(existing.id);
+        setEditingId(null);
+        if (filePath) {
+          setFileReviewGrades((prev) => ({ ...prev, [filePath]: grade }));
+        }
+        return;
+      }
+
+      // Auto-place at top-right of Page 1
+      const p0 = pageMetrics[0];
+      const fontA4 = DEFAULT_REVIEW_FONT_A4;
+      const { width, height } = estimateReviewBox(grade, fontA4, p0.a4Scale);
+      const margin = 22 * p0.a4Scale;
+      const x = Math.max(0, p0.width - width - margin);
+      const y = Math.min(p0.height - height, margin);
+
+      const newAnn: MarkAnnotation = {
+        id: createAnnotationId(),
+        type: 'review',
+        pageIndex: 0,
+        x,
+        y,
+        width,
+        height,
+        color: activeColor,
+        fontSizeA4: fontA4,
+        reviewGrade: grade,
+      };
+
+      commitAnnotations((prev) => [...prev, newAnn]);
+      setSelectedId(newAnn.id);
+      setEditingId(null);
+      if (filePath) {
+        setFileReviewGrades((prev) => ({ ...prev, [filePath]: grade }));
+      }
+    },
+    [activeColor, commitAnnotations, filePath, pageMetrics, selectedId]
+  );
+
+  const handleChangeColor = useCallback(
+    (color: string) => {
+      setActiveColor(color);
+      if (selectedId) {
+        commitAnnotations((prev) =>
+          prev.map((a) => (a.id === selectedId ? { ...a, color } : a))
+        );
+      }
+    },
+    [commitAnnotations, selectedId]
+  );
+
+  const handleChangeFontSize = useCallback(
+    (sizeA4: number) => {
+      const clamped = Math.max(8, Math.min(48, Math.round(sizeA4)));
+      setDefaultFontSizeA4(clamped);
+
+      if (selectedAnnotation) {
+        const metrics = pageMetrics[selectedAnnotation.pageIndex];
+        if (!metrics) return;
+        if (selectedAnnotation.type === 'text') {
+          const minH = clamped * 1.85 * metrics.a4Scale;
+          commitAnnotations((prev) =>
+            prev.map((a) =>
+              a.id === selectedAnnotation.id
+                ? {
+                    ...a,
+                    fontSizeA4: clamped,
+                    height: Math.max(a.height, minH),
+                  }
+                : a
+            )
+          );
+        } else if (selectedAnnotation.type === 'review' && selectedAnnotation.reviewGrade) {
+          const { width, height } = estimateReviewBox(
+            selectedAnnotation.reviewGrade,
+            clamped,
+            metrics.a4Scale
+          );
+          const rightEdge = selectedAnnotation.x + selectedAnnotation.width;
+          const nextX = Math.max(
+            0,
+            Math.min(metrics.width - width, rightEdge - width)
+          );
+          commitAnnotations((prev) =>
+            prev.map((a) =>
+              a.id === selectedAnnotation.id
+                ? { ...a, fontSizeA4: clamped, x: nextX, width, height }
+                : a
+            )
+          );
+        }
+      }
+    },
+    [commitAnnotations, pageMetrics, selectedAnnotation]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (id: string) => {
+      commitAnnotations((prev) => prev.filter((a) => a.id !== id));
+      setSelectedId((curr) => (curr === id ? null : curr));
+      setEditingId((curr) => (curr === id ? null : curr));
+    },
+    [commitAnnotations]
+  );
+
+  const handleConvertMark = useCallback(
+    (id: string, newType: MarkType) => {
+      commitAnnotations((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, type: newType } : a))
+      );
+    },
+    [commitAnnotations]
+  );
+
+  const handleUpdateLive = useCallback(
+    (id: string, patch: Partial<MarkAnnotation>) => {
+      setAnnotations((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, ...patch } : a))
+      );
+    },
+    []
+  );
+
+  // Snapshot before drag/resize starts isn't needed separately because we push previous committed state
+  const preDragSnapshotRef = useRef<MarkAnnotation[] | null>(null);
+  const handleUpdateLiveWithSnapshot = useCallback(
+    (id: string, patch: Partial<MarkAnnotation>) => {
+      if (!preDragSnapshotRef.current) {
+        preDragSnapshotRef.current = annotationsRef.current;
+      }
+      handleUpdateLive(id, patch);
+    },
+    [handleUpdateLive]
+  );
+
+  const handleCommitChange = useCallback(
+    (id: string, patch: Partial<MarkAnnotation>) => {
+      const snapshot = preDragSnapshotRef.current ?? annotationsRef.current;
+      preDragSnapshotRef.current = null;
+      setAnnotations((prev) => {
+        const next = prev.map((a) => (a.id === id ? { ...a, ...patch } : a));
+        setUndoStack((stack) => [...stack.slice(-(MAX_HISTORY - 1)), snapshot]);
+        setRedoStack([]);
+        setIsDirty(true);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleFinishEdit = useCallback(
+    (id: string, text: string) => {
+      setEditingId(null);
+      const trimmed = text.trim();
+      if (trimmed.length === 0) {
+        // Remove empty comment cleanly
+        setAnnotations((prev) => prev.filter((a) => a.id !== id));
+        setSelectedId((curr) => (curr === id ? null : curr));
+        return;
+      }
+      commitAnnotations((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, text } : a))
+      );
+    },
+    [commitAnnotations]
+  );
+
+  // Listen for Electron menu actions and Finder open-file events
+  useEffect(() => {
+    if (!window.markpdf) return;
+    const unsubMenu = window.markpdf.onMenuAction((action) => {
+      switch (action) {
+        case 'open-file':
+          handleOpenFileDialog();
+          break;
+        case 'open-folder':
+          handleOpenFolderDialog();
+          break;
+        case 'save':
+          handleSave();
+          break;
+        case 'save-as':
+          handleSaveAs();
+          break;
+        case 'prev-file':
+          handleStepFile(-1);
+          break;
+        case 'next-file':
+          handleStepFile(1);
+          break;
+        case 'undo':
+          handleUndo();
+          break;
+        case 'redo':
+          handleRedo();
+          break;
+        case 'zoom-in':
+          setZoom((z) => Math.min(2.5, Number((z + 0.1).toFixed(2))));
+          break;
+        case 'zoom-out':
+          setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))));
+          break;
+        case 'zoom-reset':
+          setZoom(1);
+          break;
+        case 'toggle-sidebar':
+          setSidebarOpen((s) => !s);
+          break;
+        case 'toggle-theme':
+          handleCycleTheme();
+          break;
+      }
+    });
+
+    const unsubOpen = window.markpdf.onOpenFilePath((openedPath) => {
+      openPdfPath(openedPath);
+    });
+
+    return () => {
+      unsubMenu();
+      unsubOpen();
+    };
+  }, [
+    handleCycleTheme,
+    handleOpenFileDialog,
+    handleOpenFolderDialog,
+    handleRedo,
+    handleSave,
+    handleSaveAs,
+    handleStepFile,
+    handleUndo,
+    openPdfPath,
+  ]);
+
+  // Global keyboard shortcuts for fast marking
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInputFocused =
+        editingId !== null ||
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+
+      if (isInputFocused) return;
+
+      // Cmd/Ctrl shortcuts fallback (Electron menu also handles these)
+      if (e.metaKey || e.ctrlKey) {
+        if (e.key.toLowerCase() === 's' && !e.shiftKey) {
+          e.preventDefault();
+          handleSave();
+          return;
+        }
+        return;
+      }
+
+      // Overall review shortcuts: Shift+1..4 (visible stamps) and Shift+5 (No Stamp placeholder)
+      if (e.shiftKey && !e.altKey) {
+        const gradeMap: Record<string, ReviewGrade> = {
+          Digit1: REVIEW_GRADES[0],
+          Digit2: REVIEW_GRADES[1],
+          Digit3: REVIEW_GRADES[2],
+          Digit4: REVIEW_GRADES[3],
+          Digit5: 'None',
+        };
+        if (gradeMap[e.code]) {
+          e.preventDefault();
+          setOverallReview(gradeMap[e.code]);
+          return;
+        }
+      }
+
+      if (e.altKey) return;
+
+      const lower = e.key.toLowerCase();
+      if (lower === 't' || lower === '1') {
+        e.preventDefault();
+        addMarkAtTarget('tick');
+      } else if (lower === 'h' || lower === '2') {
+        e.preventDefault();
+        addMarkAtTarget('half-tick');
+      } else if (lower === 'x' || lower === '3') {
+        e.preventDefault();
+        addMarkAtTarget('cross');
+      } else if (lower === 'c' || lower === '4') {
+        e.preventDefault();
+        addCommentAtTarget();
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        if (selectedId) {
+          e.preventDefault();
+          handleDeleteAnnotation(selectedId);
+        }
+      } else if (e.key === 'Enter') {
+        if (selectedAnnotation?.type === 'text') {
+          e.preventDefault();
+          setEditingId(selectedAnnotation.id);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedId(null);
+        setPin(null);
+      } else if (e.key === '=' || e.key === '+') {
+        if (selectedAnnotation) {
+          e.preventDefault();
+          if (
+            selectedAnnotation.type === 'text' ||
+            selectedAnnotation.type === 'review'
+          ) {
+            handleChangeFontSize(
+              (selectedAnnotation.fontSizeA4 ?? defaultFontSizeA4) + 2
+            );
+          } else {
+            const nextW = selectedAnnotation.width * 1.15;
+            const nextH = selectedAnnotation.height * 1.15;
+            commitAnnotations((prev) =>
+              prev.map((a) =>
+                a.id === selectedAnnotation.id
+                  ? { ...a, width: nextW, height: nextH }
+                  : a
+              )
+            );
+          }
+        }
+      } else if (e.key === '-') {
+        if (selectedAnnotation) {
+          e.preventDefault();
+          if (
+            selectedAnnotation.type === 'text' ||
+            selectedAnnotation.type === 'review'
+          ) {
+            handleChangeFontSize(
+              (selectedAnnotation.fontSizeA4 ?? defaultFontSizeA4) - 2
+            );
+          } else {
+            const metrics = pageMetrics[selectedAnnotation.pageIndex];
+            const minSize = 14 * (metrics?.a4Scale ?? 1);
+            const nextW = Math.max(minSize, selectedAnnotation.width / 1.15);
+            const nextH = Math.max(minSize, selectedAnnotation.height / 1.15);
+            commitAnnotations((prev) =>
+              prev.map((a) =>
+                a.id === selectedAnnotation.id
+                  ? { ...a, width: nextW, height: nextH }
+                  : a
+              )
+            );
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    addCommentAtTarget,
+    addMarkAtTarget,
+    commitAnnotations,
+    defaultFontSizeA4,
+    editingId,
+    handleChangeFontSize,
+    handleDeleteAnnotation,
+    handleSave,
+    pageMetrics,
+    selectedAnnotation,
+    selectedId,
+    setOverallReview,
+  ]);
+
+  // Trackpad pinch-to-zoom support
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.06 : 0.94;
+        setZoom((z) => Math.max(0.4, Math.min(2.5, Number((z * factor).toFixed(3)))));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Drag-and-drop PDF onto window
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      showToast('Please drop a .pdf file');
+      return;
+    }
+    if (window.markpdf) {
+      const droppedPath = window.markpdf.getPathForFile(file);
+      if (droppedPath) {
+        await openPdfPath(droppedPath);
+        return;
+      }
+    }
+    const buf = await file.arrayBuffer();
+    await openPdfFromBytes(new Uint8Array(buf), file.name);
+  };
+
+  return (
+    <div
+      className={`app-shell ${isDraggingFile ? 'drag-over' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDrop}
+    >
+      <Toolbar
+        fileName={fileName}
+        hasFolder={
+          folderFiles.length > 0 || (moodleConfigured && moodleCourses.length > 0)
+        }
+        sidebarOpen={sidebarOpen}
+        isDirty={isDirty}
+        isSaving={isSaving}
+        activeColor={activeColor}
+        fontSizeA4={toolbarFontSizeA4}
+        activeReviewGrade={activeReviewAnnotation?.reviewGrade ?? null}
+        zoom={zoom}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        hasDoc={pdfDoc !== null}
+        themeMode={themeMode}
+        resolvedTheme={resolvedTheme}
+        gradePanelOpen={gradePanelOpen}
+        onToggleSidebar={() => setSidebarOpen((s) => !s)}
+        onCycleTheme={handleCycleTheme}
+        onToggleGradePanel={() => setGradePanelOpen((g) => !g)}
+        onOpenMoodleHub={() => {
+          setMoodleHubTab(moodleConfigured ? 'pull' : 'settings');
+          setMoodleHubOpen(true);
+        }}
+        onOpenFile={handleOpenFileDialog}
+        onOpenFolder={handleOpenFolderDialog}
+        onAddMark={addMarkAtTarget}
+        onAddComment={addCommentAtTarget}
+        onSetReview={setOverallReview}
+        onChangeColor={handleChangeColor}
+        onChangeFontSize={handleChangeFontSize}
+        onZoomChange={setZoom}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onSave={handleSave}
+      />
+
+      <div className="app-body">
+        {sidebarOpen &&
+          (folderFiles.length > 0 ||
+            (moodleConfigured && moodleCourses.length > 0)) && (
+            <Sidebar
+              folderPath={folderPath}
+              files={folderFiles}
+              currentFilePath={filePath}
+              fileReviewGrades={fileReviewGrades}
+              isScanningGrades={isScanningGrades}
+              onSelectFile={(p) => openPdfPath(p)}
+              onPrevFile={() => handleStepFile(-1)}
+              onNextFile={() => handleStepFile(1)}
+              courses={moodleCourses}
+              selectedCourseId={moodleCourseId}
+              assignments={moodleAssignments}
+              selectedAssignmentId={moodleAssignmentId}
+              groups={moodleGroups}
+              selectedGroupId={moodleGroupId}
+              onSelectCourse={setMoodleCourseId}
+              onSelectAssignment={setMoodleAssignmentId}
+              onSelectGroup={setMoodleGroupId}
+              onOpenPullMoodle={() => {
+                setMoodleHubTab('pull');
+                setMoodleHubOpen(true);
+              }}
+            />
+          )}
+
+        <main
+          className="pdf-viewport"
+          ref={scrollContainerRef}
+          onClick={() => {
+            setSelectedId(null);
+          }}
+        >
+          {!pdfDoc ? (
+            <div className="empty-state">
+              <div className="empty-card">
+                <h1>MarkPDF</h1>
+                <p className="empty-subtitle">
+                  Fast PDF marking for macOS — annotations save directly into the
+                  PDF and remain fully editable when reopened.
+                </p>
+
+                <div className="empty-actions">
+                  <button
+                    type="button"
+                    className="empty-btn primary"
+                    onClick={handleOpenFileDialog}
+                  >
+                    Open PDF <kbd>⌘O</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className="empty-btn"
+                    onClick={handleOpenFolderDialog}
+                  >
+                    Open Submissions Folder <kbd>⇧⌘O</kbd>
+                  </button>
+                </div>
+
+                <div className="shortcut-grid">
+                  <div>
+                    <kbd>Click</kbd> + <kbd>T</kbd> Tick ✓
+                  </div>
+                  <div>
+                    <kbd>Click</kbd> + <kbd>H</kbd> Half-tick ✓̸
+                  </div>
+                  <div>
+                    <kbd>Click</kbd> + <kbd>X</kbd> Cross ✗
+                  </div>
+                  <div>
+                    <kbd>Click</kbd> + <kbd>C</kbd> Text Comment
+                  </div>
+                  <div>
+                    <kbd>⇧1</kbd>–<kbd>⇧4</kbd> Perfect! → Good!
+                  </div>
+                  <div>
+                    <kbd>⌘S</kbd> Save to PDF
+                  </div>
+                </div>
+                <p className="empty-hint">
+                  Or drag &amp; drop any PDF anywhere in this window.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="pdf-pages-stack">
+              {pageMetrics.map((metrics) => (
+                <PdfPageView
+                  key={`${filePath}-${metrics.pageIndex}`}
+                  pdfDoc={pdfDoc}
+                  pageMetrics={metrics}
+                  zoom={zoom}
+                  annotations={annotations.filter(
+                    (a) => a.pageIndex === metrics.pageIndex
+                  )}
+                  pin={pin}
+                  selectedId={selectedId}
+                  editingId={editingId}
+                  onSetPin={(pageIndex, x, y) => setPin({ pageIndex, x, y })}
+                  onHoverPage={(pageIndex, x, y) => {
+                    hoverPosRef.current = { pageIndex, x, y };
+                  }}
+                  onSelectAnnotation={(id) => {
+                    setSelectedId(id);
+                    if (id !== null) setPin(null);
+                  }}
+                  onStartEdit={(id) => setEditingId(id)}
+                  onFinishEdit={handleFinishEdit}
+                  onUpdateLive={handleUpdateLiveWithSnapshot}
+                  onCommitChange={handleCommitChange}
+                  onDeleteAnnotation={handleDeleteAnnotation}
+                  onConvertMark={handleConvertMark}
+                />
+              ))}
+            </div>
+          )}
+        </main>
+
+        <StudentGradePanel
+          isOpen={gradePanelOpen && pdfDoc !== null}
+          currentFilePath={filePath}
+          studentFilePaths={currentStudentFilePaths}
+          isDirty={isDirty}
+          hasNextStudent={nextStudentFirstFilePath !== null}
+          isConfigured={moodleConfigured}
+          courses={moodleCourses}
+          selectedCourseId={moodleCourseId}
+          assignments={moodleAssignments}
+          selectedAssignmentId={moodleAssignmentId}
+          students={moodleStudents}
+          loadingStudents={loadingMoodleStudents}
+          onSelectCourse={setMoodleCourseId}
+          onSelectAssignment={setMoodleAssignmentId}
+          onStudentGradeUpdated={(uid, grade) =>
+            setMoodleStudents((prev) =>
+              prev.map((s) =>
+                s.userid === uid ? { ...s, currentGrade: grade } : s
+              )
+            )
+          }
+          onSaveBeforeUpload={handleSave}
+          onNextStudent={() => {
+            if (nextStudentFirstFilePath) {
+              openPdfPath(nextStudentFirstFilePath);
+            }
+          }}
+          onOpenSetup={() => {
+            setMoodleHubTab('settings');
+            setMoodleHubOpen(true);
+          }}
+          onClose={() => setGradePanelOpen(false)}
+          onToast={showToast}
+        />
+      </div>
+
+      <MoodleHubModal
+        isOpen={moodleHubOpen}
+        initialTab={moodleHubTab}
+        courses={moodleCourses}
+        selectedCourseId={moodleCourseId}
+        assignments={moodleAssignments}
+        selectedAssignmentId={moodleAssignmentId}
+        courseGroups={moodleGroups}
+        myUserId={moodleUserId}
+        loadingCourses={loadingMoodleCourses}
+        onSelectCourse={setMoodleCourseId}
+        onSelectAssignment={setMoodleAssignmentId}
+        onConfigSaved={loadMoodleContext}
+        onOpenPulledFolder={handleOpenFolderPath}
+        onClose={() => setMoodleHubOpen(false)}
+        onToast={showToast}
+      />
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+};
