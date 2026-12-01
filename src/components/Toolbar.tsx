@@ -36,6 +36,7 @@ interface ToolbarProps {
   onChangeColor: (color: string) => void;
   onChangeFontSize: (sizeA4: number) => void;
   onZoomChange: (nextZoom: number) => void;
+  onFitWidth: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onSave: () => void;
@@ -70,6 +71,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onChangeColor,
   onChangeFontSize,
   onZoomChange,
+  onFitWidth,
   onUndo,
   onRedo,
   onSave,
@@ -188,6 +190,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               title="Zoom In (⌘+)"
             >
               +
+            </button>
+            <button
+              type="button"
+              className="tb-btn"
+              disabled={!hasDoc}
+              onClick={onFitWidth}
+              title="Fit page to viewport width"
+            >
+              Fit
             </button>
           </div>
 

@@ -554,6 +554,35 @@ body,
   flex-shrink: 0;
 }
 
+.sidebar-item.has-unuploaded,
+.sidebar-group.has-unuploaded {
+  box-shadow: inset 3px 0 0 #d97706;
+  background: rgba(217, 119, 6, 0.08);
+}
+
+.sidebar-item.has-unuploaded.active,
+.sidebar-group.has-unuploaded.active {
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+
+.sidebar-unuploaded-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.18);
+  color: #b45309;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  white-space: nowrap;
+}
+
+[data-theme='dark'] .sidebar-unuploaded-pill {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
 .sidebar-group {
   border-radius: 7px;
   padding: 6px 6px 5px;
@@ -663,16 +692,58 @@ body,
 
 /* PDF Viewport */
 .pdf-viewport {
+  position: relative;
   flex: 1;
   overflow: auto;
   background: var(--bg-viewport);
   padding: 24px 20px 64px;
 }
 
+.pdf-loading-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+}
+
+.pdf-loading-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(128, 128, 128, 0.28);
+  border-top-color: var(--accent, #2563eb);
+  background: var(--bg-surface);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  animation: pdf-spin 0.7s linear infinite;
+}
+
+@keyframes pdf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pdf-viewport.pan-ready,
+.pdf-viewport.pan-ready * {
+  cursor: grab !important;
+}
+
+.pdf-viewport.is-panning,
+.pdf-viewport.is-panning * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 .pdf-pages-stack {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: max-content;
+  min-width: 100%;
   gap: 24px;
 }
 
@@ -798,12 +869,15 @@ body,
 .ann-text-box {
   width: 100%;
   height: 100%;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid;
-  border-left-width: 3px;
+  background: transparent;
+  border: none;
   border-radius: 3px;
   overflow: hidden;
   font-family: Helvetica, Arial, sans-serif;
+}
+
+.annotation-item.editing .ann-text-box {
+  outline: 1px dashed rgba(37, 99, 235, 0.55);
 }
 
 .ann-text-content {
@@ -839,8 +913,8 @@ body,
 .ann-review-badge {
   width: 100%;
   height: 100%;
-  border-style: solid;
-  border-radius: 3px;
+  background: transparent;
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;

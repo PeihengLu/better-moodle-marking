@@ -21,6 +21,8 @@ interface SidebarProps {
   files: FolderPdfEntry[];
   currentFilePath: string | null;
   fileReviewGrades: Record<string, ReviewGrade | null>;
+  unuploadedFiles?: Record<string, boolean>;
+  currentFileDirty?: boolean;
   isScanningGrades: boolean;
   onSelectFile: (filePath: string) => void;
   onPrevFile: () => void;
@@ -70,6 +72,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   files,
   currentFilePath,
   fileReviewGrades,
+  unuploadedFiles = {},
+  currentFileDirty = false,
   isScanningGrades,
   onSelectFile,
   onPrevFile,
@@ -275,6 +279,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const isGroupActive = group.files.some(
             (f) => f.path === currentFilePath
           );
+          const hasUnuploaded = group.files.some(
+            (f) =>
+              Boolean(unuploadedFiles[f.path]) ||
+              (currentFileDirty && f.path === currentFilePath)
+          );
 
           if (isSingle) {
             const file = group.files[0];
@@ -282,28 +291,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={group.key}
                 type="button"
-                className={`sidebar-item ${isGroupActive ? 'active' : ''}`}
+                className={`sidebar-item ${isGroupActive ? 'active' : ''} ${
+                  hasUnuploaded ? 'has-unuploaded' : ''
+                }`}
                 onClick={() => onSelectFile(file.path)}
                 title={file.relativePath}
               >
                 <div className="sidebar-item-main">
                   <span className="sidebar-item-name">{group.label}</span>
-                  {group.reviewGrade ? (
-                    <span
-                      className="sidebar-grade-pill graded"
-                      title={
-                        group.reviewGrade === 'None'
-                          ? 'Graded (no visible stamp)'
-                          : `Graded: ${group.reviewGrade}`
-                      }
-                    >
-                      {group.reviewGrade === 'None'
-                        ? '✓'
-                        : group.reviewGrade.replace('!', '')}
-                    </span>
-                  ) : (
-                    <span className="sidebar-grade-dot" title="Ungraded" />
-                  )}
+                  <div className="sidebar-group-badges">
+                    {hasUnuploaded && (
+                      <span
+                        className="sidebar-unuploaded-pill"
+                        title="Local edits not yet uploaded to Moodle"
+                      >
+                        Unuploaded
+                      </span>
+                    )}
+                    {group.reviewGrade ? (
+                      <span
+                        className="sidebar-grade-pill graded"
+                        title={
+                          group.reviewGrade === 'None'
+                            ? 'Graded (no visible stamp)'
+                            : `Graded: ${group.reviewGrade}`
+                        }
+                      >
+                        {group.reviewGrade === 'None'
+                          ? '✓'
+                          : group.reviewGrade.replace('!', '')}
+                      </span>
+                    ) : (
+                      <span className="sidebar-grade-dot" title="Ungraded" />
+                    )}
+                  </div>
                 </div>
                 {group.label !== file.name && (
                   <div className="sidebar-item-dir">{file.name}</div>
@@ -316,13 +337,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             <div
               key={group.key}
-              className={`sidebar-group ${isGroupActive ? 'active' : ''}`}
+              className={`sidebar-group ${isGroupActive ? 'active' : ''} ${
+                hasUnuploaded ? 'has-unuploaded' : ''
+              }`}
             >
               <div className="sidebar-group-header">
                 <span className="sidebar-item-name" title={group.label}>
                   {group.label}
                 </span>
                 <div className="sidebar-group-badges">
+                  {hasUnuploaded && (
+                    <span
+                      className="sidebar-unuploaded-pill"
+                      title="Local edits not yet uploaded to Moodle"
+                    >
+                      Unuploaded
+                    </span>
+                  )}
                   <span className="sidebar-count-pill">
                     {group.files.length} PDFs
                   </span>

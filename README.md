@@ -33,7 +33,7 @@ A fast, keyboard-first macOS desktop app for marking student PDFs and syncing gr
 
 ### 1. Install (macOS Apple Silicon)
 
-1. Download `better-moodle-marking-0.1.0-mac-arm64.zip` from the [Releases](https://github.com/PeihengLu/better-moodle-marking/releases) page.
+1. Download the latest `better-moodle-marking-*-mac-arm64.zip` from the [Releases](https://github.com/PeihengLu/better-moodle-marking/releases) page.
 2. Unzip and move **`Better Moodle Marking.app`** into `/Applications`.
 3. On first launch (ad-hoc signed build), right-click the app → **Open**, or run:
    ```bash

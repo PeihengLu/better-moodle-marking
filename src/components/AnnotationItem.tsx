@@ -373,13 +373,11 @@ export const AnnotationItem: React.FC<AnnotationItemProps> = ({
         <div
           className="ann-text-box"
           style={{
-            borderColor: `${annotation.color}55`,
-            borderLeftColor: annotation.color,
             color: annotation.color,
             fontSize: `${fontSizePx}px`,
             lineHeight: 1.28,
-            padding: `${4 * pageMetrics.a4Scale * displayScale}px ${
-              5 * pageMetrics.a4Scale * displayScale
+            padding: `${2 * pageMetrics.a4Scale * displayScale}px ${
+              3 * pageMetrics.a4Scale * displayScale
             }px`,
           }}
         >
@@ -427,14 +425,8 @@ export const AnnotationItem: React.FC<AnnotationItemProps> = ({
         <div
           className="ann-review-badge"
           style={{
-            borderColor: annotation.color,
             color: annotation.color,
-            backgroundColor: `${annotation.color}14`,
             fontSize: `${fontSizePx}px`,
-            borderWidth: `${Math.max(
-              1.5,
-              2 * pageMetrics.a4Scale * displayScale
-            )}px`,
           }}
         >
           {annotation.reviewGrade}

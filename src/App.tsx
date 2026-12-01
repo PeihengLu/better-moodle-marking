@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
+  A4_SHORT_SIDE_PT,
   FolderPdfEntry,
   MarkAnnotation,
   MarkType,
@@ -17,7 +18,10 @@ import {
   readReviewGradeFromPdfBytes,
   saveAnnotationsToPdf,
 } from './lib/pdfCodec';
-import { PdfPageView } from './components/PdfPageView';
+import {
+  BASE_A4_DISPLAY_WIDTH_PX,
+  PdfPageView,
+} from './components/PdfPageView';
 import { Toolbar } from './components/Toolbar';
 import { Sidebar } from './components/Sidebar';
 import { MoodleHubModal, MoodleHubTab } from './components/MoodleHubModal';
@@ -52,6 +56,68 @@ function estimateReviewBox(
   };
 }
 
+const PDF_SIZES_STORAGE_KEY = 'markpdf-pdf-sizes-v1';
+const UNUPLOADED_STORAGE_KEY = 'markpdf-unuploaded-v1';
+
+function loadUnuploadedFiles(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(UNUPLOADED_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistUnuploadedFiles(map: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(UNUPLOADED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+interface PerPdfSizePref {
+  markSizeA4?: number;
+  fontSizeA4?: number;
+  zoom?: number;
+  scrollTop?: number;
+  scrollLeft?: number;
+}
+
+function loadPerPdfSizePref(filePath: string | null): PerPdfSizePref | null {
+  if (!filePath) return null;
+  try {
+    const raw = window.localStorage.getItem(PDF_SIZES_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, PerPdfSizePref>;
+    return map[filePath] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function savePerPdfSizePref(
+  filePath: string | null,
+  patch: PerPdfSizePref
+): void {
+  if (!filePath) return;
+  try {
+    const raw = window.localStorage.getItem(PDF_SIZES_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, PerPdfSizePref>) : {};
+    map[filePath] = { ...map[filePath], ...patch };
+    // Keep storage bounded to last 500 PDFs
+    const keys = Object.keys(map);
+    if (keys.length > 500) {
+      for (const k of keys.slice(0, keys.length - 500)) {
+        delete map[k];
+      }
+    }
+    window.localStorage.setItem(PDF_SIZES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const App: React.FC = () => {
   const [filePath, setFilePath] = useState<string | null>(null);
   const [folderPath, setFolderPath] = useState<string | null>(null);
@@ -82,10 +148,41 @@ export const App: React.FC = () => {
   const [fileReviewGrades, setFileReviewGrades] = useState<
     Record<string, ReviewGrade | null>
   >({});
+  const [unuploadedFiles, setUnuploadedFiles] = useState<
+    Record<string, boolean>
+  >(() => loadUnuploadedFiles());
   const [isScanningGrades, setIsScanningGrades] = useState(false);
+
+  const markFileUnuploaded = useCallback((targetPath: string) => {
+    setUnuploadedFiles((prev) => {
+      if (prev[targetPath]) return prev;
+      const next = { ...prev, [targetPath]: true };
+      persistUnuploadedFiles(next);
+      return next;
+    });
+  }, []);
+
+  const clearFilesUploaded = useCallback((paths: string[]) => {
+    if (paths.length === 0) return;
+    setUnuploadedFiles((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of paths) {
+        if (next[p]) {
+          delete next[p];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      persistUnuploadedFiles(next);
+      return next;
+    });
+  }, []);
 
   const originalBytesRef = useRef<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [isLoadingPdf, setIsLoadingPdf] = useState(false);
+  const loadSeqRef = useRef(0);
   const [pageMetrics, setPageMetrics] = useState<PageMetrics[]>([]);
 
   const [annotations, setAnnotations] = useState<MarkAnnotation[]>([]);
@@ -100,6 +197,7 @@ export const App: React.FC = () => {
   const hoverPosRef = useRef<PinPosition | null>(null);
 
   const [activeColor, setActiveColor] = useState('#dc2626');
+  const [docMarkSizeA4, setDocMarkSizeA4] = useState(DEFAULT_MARK_SIZE_A4);
   const [defaultFontSizeA4, setDefaultFontSizeA4] = useState(
     DEFAULT_COMMENT_FONT_A4
   );
@@ -114,9 +212,17 @@ export const App: React.FC = () => {
   );
   const [toast, setToast] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
 
   const toastTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const panStateRef = useRef<{
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
   const annotationsRef = useRef<MarkAnnotation[]>(annotations);
   annotationsRef.current = annotations;
 
@@ -319,26 +425,61 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const computeFitWidthZoom = useCallback((metrics: PageMetrics[]): number | null => {
+    const el = scrollContainerRef.current;
+    if (!el || metrics.length === 0) return null;
+    const maxBaseWidthPx = Math.max(
+      ...metrics.map(
+        (m) =>
+          m.width * (BASE_A4_DISPLAY_WIDTH_PX / A4_SHORT_SIDE_PT / m.a4Scale)
+      )
+    );
+    if (maxBaseWidthPx <= 0) return null;
+    const availableWidth = Math.max(320, el.clientWidth - 48);
+    return Math.max(
+      0.4,
+      Math.min(2.5, Number((availableWidth / maxBaseWidthPx).toFixed(3)))
+    );
+  }, []);
+
+  const handleFitWidth = useCallback(() => {
+    const fitZoom = computeFitWidthZoom(pageMetrics);
+    if (fitZoom !== null) {
+      setZoom(fitZoom);
+      savePerPdfSizePref(filePathRef.current, { zoom: fitZoom, scrollLeft: 0 });
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = 0;
+      }
+    }
+  }, [computeFitWidthZoom, pageMetrics]);
+
   const openPdfFromBytes = useCallback(
     async (bytes: Uint8Array, pathLabel: string | null) => {
+      const seq = ++loadSeqRef.current;
+      setIsLoadingPdf(true);
       try {
-        // Destroy previous pdf.js document
-        setPdfDoc((prev) => {
-          if (prev) prev.destroy().catch(() => {});
-          return null;
-        });
-
         const { annotations: loadedAnns, cleanDisplayBytes, pageMetrics: metrics } =
           await loadPdfAndAnnotations(bytes);
-
-        originalBytesRef.current = new Uint8Array(bytes);
+        if (seq !== loadSeqRef.current) return;
 
         const loadingTask = pdfjsLib.getDocument({
           data: cleanDisplayBytes,
         });
         const doc = await loadingTask.promise;
+        if (seq !== loadSeqRef.current) {
+          doc.destroy().catch(() => {});
+          return;
+        }
 
-        setPdfDoc(doc);
+        originalBytesRef.current = new Uint8Array(bytes);
+
+        setPdfDoc((prev) => {
+          if (prev && prev !== doc) {
+            // Destroy previous pdf.js doc after React swaps to the new one
+            window.setTimeout(() => prev.destroy().catch(() => {}), 0);
+          }
+          return doc;
+        });
         setPageMetrics(metrics);
         setAnnotations(loadedAnns);
         setUndoStack([]);
@@ -349,6 +490,32 @@ export const App: React.FC = () => {
         hoverPosRef.current = null;
         setFilePath(pathLabel);
         setIsDirty(false);
+
+        // Restore per-PDF mark & font sizes (or inherit from existing marks in this PDF, else default)
+        const savedPref = loadPerPdfSizePref(pathLabel);
+        let nextMarkA4 = savedPref?.markSizeA4;
+        if (nextMarkA4 === undefined) {
+          const lastMark = [...loadedAnns]
+            .reverse()
+            .find(
+              (a) =>
+                a.type === 'tick' ||
+                a.type === 'half-tick' ||
+                a.type === 'cross'
+            );
+          if (lastMark && metrics[lastMark.pageIndex]?.a4Scale) {
+            nextMarkA4 = Math.max(
+              12,
+              Math.min(
+                200,
+                Math.round(lastMark.width / metrics[lastMark.pageIndex].a4Scale)
+              )
+            );
+          }
+        }
+        setDocMarkSizeA4(nextMarkA4 ?? DEFAULT_MARK_SIZE_A4);
+        setDefaultFontSizeA4(savedPref?.fontSizeA4 ?? DEFAULT_COMMENT_FONT_A4);
+
         if (moodleConfigured) {
           setGradePanelOpen(true);
         }
@@ -356,27 +523,70 @@ export const App: React.FC = () => {
         if (pathLabel) {
           const loadedReview =
             loadedAnns.find((a) => a.type === 'review')?.reviewGrade ?? null;
-          setFileReviewGrades((prev) => ({ ...prev, [pathLabel]: loadedReview }));
+          setFileReviewGrades((prev) =>
+            prev[pathLabel] === loadedReview
+              ? prev
+              : { ...prev, [pathLabel]: loadedReview }
+          );
         }
 
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = 0;
+        // Restore saved zoom & scroll position if opened before; else default to fit-width at top
+        if (savedPref?.zoom !== undefined) {
+          setZoom(savedPref.zoom);
+        } else if (metrics.length > 0) {
+          const applyFitWidth = () => {
+            const fitZoom = computeFitWidthZoom(metrics);
+            if (fitZoom !== null) setZoom(fitZoom);
+          };
+          applyFitWidth();
+          window.requestAnimationFrame(applyFitWidth);
         }
+
+        const targetScrollTop = savedPref?.scrollTop ?? 0;
+        const targetScrollLeft = savedPref?.scrollLeft ?? 0;
+        const restoreScroll = () => {
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop = targetScrollTop;
+            scrollContainerRef.current.scrollLeft = targetScrollLeft;
+          }
+        };
+        restoreScroll();
+        window.requestAnimationFrame(() => {
+          restoreScroll();
+          window.requestAnimationFrame(restoreScroll);
+        });
 
         if (loadedAnns.length > 0) {
-          showToast(`Loaded ${loadedAnns.length} editable mark${loadedAnns.length === 1 ? '' : 's'}`);
+          showToast(
+            `Loaded ${loadedAnns.length} editable mark${loadedAnns.length === 1 ? '' : 's'}`
+          );
         }
       } catch (err) {
-        console.error('Failed to open PDF:', err);
-        showToast('Failed to open PDF');
+        if (seq === loadSeqRef.current) {
+          console.error('Failed to open PDF:', err);
+          showToast('Failed to open PDF');
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsLoadingPdf(false);
+        }
       }
     },
-    [moodleConfigured, showToast]
+    [computeFitWidthZoom, moodleConfigured, showToast]
   );
 
   const openPdfPath = useCallback(
     async (targetPath: string, force = false) => {
       if (!window.markpdf) return;
+      // Save current scroll position & zoom before switching away
+      if (filePath && filePath !== targetPath && scrollContainerRef.current) {
+        savePerPdfSizePref(filePath, {
+          zoom,
+          scrollTop: scrollContainerRef.current.scrollTop,
+          scrollLeft: scrollContainerRef.current.scrollLeft,
+        });
+      }
+      setIsLoadingPdf(true);
       if (
         !force &&
         isDirty &&
@@ -391,6 +601,7 @@ export const App: React.FC = () => {
             annotationsRef.current
           );
           await window.markpdf.writeFile(filePath, outBytes);
+          markFileUnuploaded(filePath);
           const savedReview =
             annotationsRef.current.find((a) => a.type === 'review')
               ?.reviewGrade ?? null;
@@ -404,11 +615,17 @@ export const App: React.FC = () => {
         }
       }
 
-      const raw = await window.markpdf.readFile(targetPath);
-      const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-      await openPdfFromBytes(bytes, targetPath);
+      try {
+        const raw = await window.markpdf.readFile(targetPath);
+        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        await openPdfFromBytes(bytes, targetPath);
+      } catch (err) {
+        console.error('Failed to read PDF:', err);
+        showToast('Failed to open PDF');
+        setIsLoadingPdf(false);
+      }
     },
-    [filePath, isDirty, openPdfFromBytes]
+    [filePath, isDirty, markFileUnuploaded, openPdfFromBytes, showToast, zoom]
   );
 
   const handleOpenFileDialog = useCallback(async () => {
@@ -464,9 +681,11 @@ export const App: React.FC = () => {
     [openPdfPath, scanFolderReviewGrades, showToast]
   );
 
-  // Sync sidebar folder automatically when Course / Assignment / Group changes
+  // Sync sidebar folder automatically ONLY when Course / Assignment / Group / Root changes
   const filePathRef = useRef<string | null>(null);
   filePathRef.current = filePath;
+  const openPdfPathRef = useRef(openPdfPath);
+  openPdfPathRef.current = openPdfPath;
 
   useEffect(() => {
     if (
@@ -504,7 +723,7 @@ export const App: React.FC = () => {
         scanFolderReviewGrades(res.files);
         const cur = filePathRef.current;
         if (!cur || !res.files.some((f) => f.path === cur)) {
-          await openPdfPath(res.files[0].path);
+          await openPdfPathRef.current(res.files[0].path);
         }
       }
     })();
@@ -520,7 +739,6 @@ export const App: React.FC = () => {
     moodleCourses,
     moodleAssignments,
     moodleGroups,
-    openPdfPath,
     scanFolderReviewGrades,
   ]);
 
@@ -563,6 +781,7 @@ export const App: React.FC = () => {
           savedSnapshot
         );
         await window.markpdf.writeFile(targetFile, updatedBytes);
+        markFileUnuploaded(targetFile);
         if (filePathRef.current === targetFile) {
           originalBytesRef.current = updatedBytes;
           if (annotationsRef.current === savedSnapshot) {
@@ -701,7 +920,7 @@ export const App: React.FC = () => {
       const target = resolveTargetPosition();
       if (!target) return;
       const metrics = pageMetrics[target.pageIndex];
-      const size = DEFAULT_MARK_SIZE_A4 * metrics.a4Scale;
+      const size = docMarkSizeA4 * metrics.a4Scale;
       const x = Math.max(0, Math.min(metrics.width - size, target.x - size / 2));
       const y = Math.max(0, Math.min(metrics.height - size, target.y - size / 2));
 
@@ -724,6 +943,7 @@ export const App: React.FC = () => {
     [
       activeColor,
       commitAnnotations,
+      docMarkSizeA4,
       pageMetrics,
       pin,
       resolveTargetPosition,
@@ -906,6 +1126,7 @@ export const App: React.FC = () => {
     (sizeA4: number) => {
       const clamped = Math.max(8, Math.min(48, Math.round(sizeA4)));
       setDefaultFontSizeA4(clamped);
+      savePerPdfSizePref(filePathRef.current, { fontSizeA4: clamped });
 
       if (selectedAnnotation) {
         const metrics = pageMetrics[selectedAnnotation.pageIndex];
@@ -990,6 +1211,25 @@ export const App: React.FC = () => {
     (id: string, patch: Partial<MarkAnnotation>) => {
       const snapshot = preDragSnapshotRef.current ?? annotationsRef.current;
       preDragSnapshotRef.current = null;
+      const target = annotationsRef.current.find((a) => a.id === id);
+      if (
+        target &&
+        (target.type === 'tick' ||
+          target.type === 'half-tick' ||
+          target.type === 'cross') &&
+        (patch.width !== undefined || patch.height !== undefined)
+      ) {
+        const metrics = pageMetrics[target.pageIndex];
+        const newW = patch.width ?? target.width;
+        if (metrics?.a4Scale && Math.abs(newW - (snapshot.find((a) => a.id === id)?.width ?? newW)) > 0.5) {
+          const nextMarkA4 = Math.max(
+            12,
+            Math.min(200, Math.round(newW / metrics.a4Scale))
+          );
+          setDocMarkSizeA4(nextMarkA4);
+          savePerPdfSizePref(filePathRef.current, { markSizeA4: nextMarkA4 });
+        }
+      }
       setAnnotations((prev) => {
         const next = prev.map((a) => (a.id === id ? { ...a, ...patch } : a));
         setUndoStack((stack) => [...stack.slice(-(MAX_HISTORY - 1)), snapshot]);
@@ -998,7 +1238,7 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    []
+    [pageMetrics]
   );
 
   const handleFinishEdit = useCallback(
@@ -1170,6 +1410,15 @@ export const App: React.FC = () => {
           } else {
             const nextW = selectedAnnotation.width * 1.15;
             const nextH = selectedAnnotation.height * 1.15;
+            const metrics = pageMetrics[selectedAnnotation.pageIndex];
+            if (metrics?.a4Scale) {
+              const nextMarkA4 = Math.max(
+                12,
+                Math.min(200, Math.round(nextW / metrics.a4Scale))
+              );
+              setDocMarkSizeA4(nextMarkA4);
+              savePerPdfSizePref(filePathRef.current, { markSizeA4: nextMarkA4 });
+            }
             commitAnnotations((prev) =>
               prev.map((a) =>
                 a.id === selectedAnnotation.id
@@ -1194,6 +1443,14 @@ export const App: React.FC = () => {
             const minSize = 14 * (metrics?.a4Scale ?? 1);
             const nextW = Math.max(minSize, selectedAnnotation.width / 1.15);
             const nextH = Math.max(minSize, selectedAnnotation.height / 1.15);
+            if (metrics?.a4Scale) {
+              const nextMarkA4 = Math.max(
+                12,
+                Math.min(200, Math.round(nextW / metrics.a4Scale))
+              );
+              setDocMarkSizeA4(nextMarkA4);
+              savePerPdfSizePref(filePathRef.current, { markSizeA4: nextMarkA4 });
+            }
             commitAnnotations((prev) =>
               prev.map((a) =>
                 a.id === selectedAnnotation.id
@@ -1223,20 +1480,116 @@ export const App: React.FC = () => {
     setOverallReview,
   ]);
 
-  // Trackpad pinch-to-zoom support
+  // Trackpad pinch-to-zoom support + persist scroll position per PDF
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    let scrollTimer: number | null = null;
+    const onScroll = () => {
+      const cur = filePathRef.current;
+      if (!cur) return;
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        if (filePathRef.current === cur && scrollContainerRef.current) {
+          savePerPdfSizePref(cur, {
+            scrollTop: scrollContainerRef.current.scrollTop,
+            scrollLeft: scrollContainerRef.current.scrollLeft,
+          });
+        }
+      }, 200);
+    };
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey) {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.06 : 0.94;
-        setZoom((z) => Math.max(0.4, Math.min(2.5, Number((z * factor).toFixed(3)))));
+        setZoom((z) => {
+          const next = Math.max(0.4, Math.min(2.5, Number((z * factor).toFixed(3))));
+          savePerPdfSizePref(filePathRef.current, { zoom: next });
+          return next;
+        });
       }
     };
+    el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    return () => {
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+    };
   }, []);
+
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'TEXTAREA' ||
+            el.tagName === 'INPUT' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      if (editingId !== null || isTypingTarget(e.target) || !pdfDoc) return;
+      e.preventDefault();
+      setSpaceHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      const pan = panStateRef.current;
+      const el = scrollContainerRef.current;
+      if (!pan || !el) return;
+      el.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
+      el.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
+    };
+    const stopPan = () => {
+      if (panStateRef.current) {
+        panStateRef.current = null;
+        setIsPanning(false);
+      }
+    };
+    const onBlur = () => {
+      stopPan();
+      setSpaceHeld(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', stopPan);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', stopPan);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [editingId, pdfDoc]);
+
+  const handleViewportMouseDownCapture = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      const isMiddle = e.button === 1;
+      const isSpaceDrag = e.button === 0 && spaceHeld;
+      if (!isMiddle && !isSpaceDrag) return;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panStateRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        scrollLeft: el.scrollLeft,
+        scrollTop: el.scrollTop,
+      };
+      setIsPanning(true);
+    },
+    [spaceHeld]
+  );
 
   // Drag-and-drop PDF onto window
   const handleDrop = async (e: React.DragEvent) => {
@@ -1302,7 +1655,11 @@ export const App: React.FC = () => {
         onSetReview={setOverallReview}
         onChangeColor={handleChangeColor}
         onChangeFontSize={handleChangeFontSize}
-        onZoomChange={setZoom}
+        onZoomChange={(nextZoom) => {
+          setZoom(nextZoom);
+          savePerPdfSizePref(filePathRef.current, { zoom: nextZoom });
+        }}
+        onFitWidth={handleFitWidth}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onSave={() => handleSave(false)}
@@ -1317,6 +1674,8 @@ export const App: React.FC = () => {
               files={folderFiles}
               currentFilePath={filePath}
               fileReviewGrades={fileReviewGrades}
+              unuploadedFiles={unuploadedFiles}
+              currentFileDirty={isDirty}
               isScanningGrades={isScanningGrades}
               onSelectFile={(p) => openPdfPath(p)}
               onPrevFile={() => handleStepFile(-1)}
@@ -1338,12 +1697,21 @@ export const App: React.FC = () => {
           )}
 
         <main
-          className="pdf-viewport"
+          className={`pdf-viewport ${isPanning ? 'is-panning' : spaceHeld ? 'pan-ready' : ''}`}
           ref={scrollContainerRef}
+          onMouseDownCapture={handleViewportMouseDownCapture}
+          onAuxClick={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
           onClick={() => {
             setSelectedId(null);
           }}
         >
+          {isLoadingPdf && pdfDoc && (
+            <div className="pdf-loading-overlay" aria-label="Loading PDF">
+              <div className="pdf-loading-spinner" />
+            </div>
+          )}
           {!pdfDoc ? (
             <div className="empty-state">
               <div className="empty-card">
@@ -1458,6 +1826,7 @@ export const App: React.FC = () => {
             )
           }
           onSaveBeforeUpload={() => handleSave(true)}
+          onFilesUploaded={clearFilesUploaded}
           onNextStudent={() => {
             if (nextStudentFirstFilePath) {
               openPdfPath(nextStudentFirstFilePath);

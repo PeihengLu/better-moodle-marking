@@ -72,6 +72,7 @@ interface StudentGradePanelProps {
   onSelectAssignment: (assignmentId: number) => void;
   onStudentGradeUpdated: (userid: number, grade: string) => void;
   onSaveBeforeUpload: () => Promise<boolean>;
+  onFilesUploaded?: (filePaths: string[]) => void;
   onNextStudent: () => void;
   onOpenSetup: () => void;
   onClose: () => void;
@@ -95,6 +96,7 @@ export const StudentGradePanel: React.FC<StudentGradePanelProps> = ({
   onSelectAssignment,
   onStudentGradeUpdated,
   onSaveBeforeUpload,
+  onFilesUploaded,
   onNextStudent,
   onOpenSetup,
   onClose,
@@ -229,6 +231,9 @@ export const StudentGradePanel: React.FC<StudentGradePanelProps> = ({
       });
 
       onStudentGradeUpdated(selectedStudentId, String(numericGrade));
+      if (pdfsToUpload.length > 0) {
+        onFilesUploaded?.(pdfsToUpload);
+      }
       const label = formatGradeDisplay(
         String(numericGrade),
         selectedAssignment?.grade
@@ -282,6 +287,7 @@ export const StudentGradePanel: React.FC<StudentGradePanelProps> = ({
         pdfFilePaths: studentFilePaths,
       });
 
+      onFilesUploaded?.(studentFilePaths);
       const msg =
         res.uploadedCount > 1
           ? `Uploaded ${res.uploadedCount} partially marked PDFs (no grade) for ${selectedStudent?.fullname}`

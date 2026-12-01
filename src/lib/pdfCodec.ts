@@ -302,34 +302,18 @@ function buildAppearanceStreamContent(
   } else if (ann.type === 'text') {
     const fontSizeA4 = ann.fontSizeA4 ?? 14;
     const fontSizePt = fontSizeA4 * a4Scale;
-    const padX = 5 * a4Scale;
-    const padY = 4 * a4Scale;
+    const padX = 3 * a4Scale;
+    const padY = 2 * a4Scale;
     const lineHeight = fontSizePt * 1.32;
 
-    // Subtle white backdrop + soft colored left accent bar
+    // Transparent background, no box/border — pure colored text over the PDF
     ops.push('q');
-    ops.push('1 1 1 rg');
-    ops.push(`0 0 ${fmt(w)} ${fmt(h)} re f`);
-    const borderR = Math.min(1, r * 0.35 + 0.65);
-    const borderG = Math.min(1, g * 0.35 + 0.65);
-    const borderB = Math.min(1, b * 0.35 + 0.65);
-    const borderW = Math.max(0.6, 0.75 * a4Scale);
-    ops.push(`${fmt(borderR)} ${fmt(borderG)} ${fmt(borderB)} RG ${fmt(borderW)} w`);
-    ops.push(
-      `${fmt(borderW / 2)} ${fmt(borderW / 2)} ${fmt(w - borderW)} ${fmt(
-        h - borderW
-      )} re S`
-    );
-    const barW = Math.max(1.8, 2.5 * a4Scale);
-    ops.push(`${fmt(r)} ${fmt(g)} ${fmt(b)} rg`);
-    ops.push(`0 0 ${fmt(barW)} ${fmt(h)} re f`);
-
     const rich = renderRichTextToPdfOps(
       ann.text ?? '',
       sanitizeForWinAnsi,
-      padX + barW * 0.5,
+      padX,
       h - padY - fontSizePt * 0.9,
-      w - padX * 2 - barW * 0.5,
+      w - padX * 2,
       fontSizePt,
       lineHeight,
       mathFonts,
@@ -355,24 +339,11 @@ function buildAppearanceStreamContent(
     const label = sanitizeForWinAnsi(ann.reviewGrade ?? 'Good!');
     const fontSizeA4 = ann.fontSizeA4 ?? 20;
     const fontSizePt = fontSizeA4 * a4Scale;
-    const borderW = Math.max(1.5, 2.0 * a4Scale);
 
-    // Light tinted fill
-    const fillR = Math.min(1, r * 0.08 + 0.92);
-    const fillG = Math.min(1, g * 0.08 + 0.92);
-    const fillB = Math.min(1, b * 0.08 + 0.92);
-
+    // Transparent background, no box/border — pure bold colored stamp text
     ops.push('q');
-    ops.push(`${fmt(fillR)} ${fmt(fillG)} ${fmt(fillB)} rg`);
-    ops.push(`${fmt(r)} ${fmt(g)} ${fmt(b)} RG ${fmt(borderW)} w`);
-    ops.push(
-      `${fmt(borderW / 2)} ${fmt(borderW / 2)} ${fmt(w - borderW)} ${fmt(
-        h - borderW
-      )} re B`
-    );
-
     const textW = helveticaBold.widthOfTextAtSize(label, fontSizePt);
-    const textX = Math.max(4 * a4Scale, (w - textW) / 2);
+    const textX = Math.max(2 * a4Scale, (w - textW) / 2);
     const textY = (h - fontSizePt * 0.72) / 2;
 
     ops.push('BT');
