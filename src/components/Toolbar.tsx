@@ -9,6 +9,7 @@ import {
 
 interface ToolbarProps {
   fileName: string | null;
+  markingRootDir?: string;
   hasFolder: boolean;
   sidebarOpen: boolean;
   isDirty: boolean;
@@ -42,6 +43,7 @@ interface ToolbarProps {
 
 export const Toolbar: React.FC<ToolbarProps> = ({
   fileName,
+  markingRootDir,
   hasFolder,
   sidebarOpen,
   isDirty,
@@ -98,13 +100,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             className="tb-btn"
             onClick={onOpenFolder}
-            title="Open Folder of PDFs (⇧⌘O)"
+            title={
+              markingRootDir
+                ? `Set Marking Folder (⇧⌘O) — ${markingRootDir}`
+                : 'Set Marking Folder (⇧⌘O)'
+            }
           >
-            Open Folder
+            Marking Folder
           </button>
         </div>
 
-        <div className="toolbar-title" title={fileName ?? 'MarkPDF'}>
+        <div className="toolbar-title" title={fileName ?? 'Better Moodle Marking'}>
           {fileName ? (
             <>
               <span className="toolbar-filename">{fileName}</span>
@@ -129,7 +135,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               </span>
             </>
           ) : (
-            <span className="toolbar-filename muted">MarkPDF</span>
+            <span className="toolbar-filename muted">Better Moodle Marking</span>
           )}
         </div>
 

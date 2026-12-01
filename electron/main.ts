@@ -100,7 +100,7 @@ function buildMenu(): void {
           click: () => sendMenuAction('open-file'),
         },
         {
-          label: 'Open Folder of PDFs…',
+          label: 'Set Marking Folder…',
           accelerator: 'CmdOrCtrl+Shift+O',
           click: () => sendMenuAction('open-folder'),
         },
@@ -205,7 +205,7 @@ function createWindow(): void {
     height: 920,
     minWidth: 900,
     minHeight: 620,
-    title: 'MarkPDF',
+    title: 'Better Moodle Marking',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 14 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#18181b' : '#f3f4f6',

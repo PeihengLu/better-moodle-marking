@@ -249,8 +249,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const title = fileName
-      ? `${fileName}${isDirty ? ' — Edited' : ''} — MarkPDF`
-      : 'MarkPDF';
+      ? `${fileName}${isDirty ? ' — Edited' : ''} — Better Moodle Marking`
+      : 'Better Moodle Marking';
     document.title = title;
     window.markpdf?.setWindowTitle(title);
   }, [fileName, isDirty]);
@@ -522,20 +522,25 @@ export const App: React.FC = () => {
   ]);
 
   const handleOpenFolderDialog = useCallback(async () => {
-    if (!window.markpdf) return;
-    const res = await window.markpdf.openFolderDialog();
-    if (!res) return;
-    setFolderPath(res.folderPath);
-    setFolderFiles(res.files);
-    setFileReviewGrades({});
-    setSidebarOpen(true);
-    if (res.files.length > 0) {
-      scanFolderReviewGrades(res.files);
-      await openPdfPath(res.files[0].path);
-    } else {
-      showToast('No PDF files found in folder');
+    if (!window.markpdf?.moodle) return;
+    const chosen = await window.markpdf.moodle.chooseFolder();
+    if (!chosen) return;
+    await window.markpdf.moodle.saveConfig({ markingRootDir: chosen });
+    setMarkingRootDir(chosen);
+    showToast(`Marking folder set to ${chosen.split('/').pop() || chosen}`);
+    // If Moodle isn't configured yet, scan the chosen folder directly
+    if (!moodleConfigured) {
+      const res = await window.markpdf.scanFolder(chosen);
+      setFolderPath(res.folderPath);
+      setFolderFiles(res.files);
+      setFileReviewGrades({});
+      setSidebarOpen(true);
+      if (res.files.length > 0) {
+        scanFolderReviewGrades(res.files);
+        await openPdfPath(res.files[0].path);
+      }
     }
-  }, [openPdfPath, scanFolderReviewGrades, showToast]);
+  }, [moodleConfigured, openPdfPath, scanFolderReviewGrades, showToast]);
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!originalBytesRef.current || !filePath || !window.markpdf) return false;
@@ -1233,6 +1238,7 @@ export const App: React.FC = () => {
     >
       <Toolbar
         fileName={fileName}
+        markingRootDir={markingRootDir}
         hasFolder={
           folderFiles.length > 0 || (moodleConfigured && moodleCourses.length > 0)
         }
@@ -1308,7 +1314,7 @@ export const App: React.FC = () => {
           {!pdfDoc ? (
             <div className="empty-state">
               <div className="empty-card">
-                <h1>MarkPDF</h1>
+                <h1>Better Moodle Marking</h1>
                 <p className="empty-subtitle">
                   Fast PDF marking for macOS — annotations save directly into the
                   PDF and remain fully editable when reopened.
@@ -1326,10 +1332,16 @@ export const App: React.FC = () => {
                     type="button"
                     className="empty-btn"
                     onClick={handleOpenFolderDialog}
+                    title={markingRootDir || 'Choose persistent marking folder'}
                   >
-                    Open Submissions Folder <kbd>⇧⌘O</kbd>
+                    Set Marking Folder <kbd>⇧⌘O</kbd>
                   </button>
                 </div>
+                {markingRootDir && (
+                  <p className="empty-subtitle" style={{ marginTop: -8, fontSize: 12 }}>
+                    Marking folder: <code>{markingRootDir}</code>
+                  </p>
+                )}
 
                 <div className="shortcut-grid">
                   <div>
