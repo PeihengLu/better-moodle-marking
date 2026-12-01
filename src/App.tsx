@@ -377,27 +377,30 @@ export const App: React.FC = () => {
   const openPdfPath = useCallback(
     async (targetPath: string, force = false) => {
       if (!window.markpdf) return;
-      if (!force && isDirty && filePath && filePath !== targetPath) {
-        const shouldSave = window.confirm(
-          `Save changes to "${fileName}" before opening the next PDF?\n\nClick OK to save first, or Cancel to discard changes.`
-        );
-        if (shouldSave && originalBytesRef.current) {
-          try {
-            const outBytes = await saveAnnotationsToPdf(
-              originalBytesRef.current,
-              annotationsRef.current
-            );
-            await window.markpdf.writeFile(filePath, outBytes);
-            const savedReview =
-              annotationsRef.current.find((a) => a.type === 'review')
-                ?.reviewGrade ?? null;
-            setFileReviewGrades((prev) => ({
-              ...prev,
-              [filePath]: savedReview,
-            }));
-          } catch (err) {
-            console.error('Failed to save before switching:', err);
-          }
+      if (
+        !force &&
+        isDirty &&
+        filePath &&
+        filePath !== targetPath &&
+        originalBytesRef.current
+      ) {
+        // Flush any pending autosave cleanly before switching PDFs
+        try {
+          const outBytes = await saveAnnotationsToPdf(
+            originalBytesRef.current,
+            annotationsRef.current
+          );
+          await window.markpdf.writeFile(filePath, outBytes);
+          const savedReview =
+            annotationsRef.current.find((a) => a.type === 'review')
+              ?.reviewGrade ?? null;
+          setFileReviewGrades((prev) => ({
+            ...prev,
+            [filePath]: savedReview,
+          }));
+          setIsDirty(false);
+        } catch (err) {
+          console.error('Failed to autosave before switching:', err);
         }
       }
 
@@ -405,7 +408,7 @@ export const App: React.FC = () => {
       const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
       await openPdfFromBytes(bytes, targetPath);
     },
-    [fileName, filePath, isDirty, openPdfFromBytes]
+    [filePath, isDirty, openPdfFromBytes]
   );
 
   const handleOpenFileDialog = useCallback(async () => {
@@ -542,31 +545,57 @@ export const App: React.FC = () => {
     }
   }, [moodleConfigured, openPdfPath, scanFolderReviewGrades, showToast]);
 
-  const handleSave = useCallback(async (): Promise<boolean> => {
-    if (!originalBytesRef.current || !filePath || !window.markpdf) return false;
-    setIsSaving(true);
-    try {
-      const updatedBytes = await saveAnnotationsToPdf(
-        originalBytesRef.current,
-        annotationsRef.current
-      );
-      await window.markpdf.writeFile(filePath, updatedBytes);
-      originalBytesRef.current = updatedBytes;
-      setIsDirty(false);
-      const savedReview =
-        annotationsRef.current.find((a) => a.type === 'review')?.reviewGrade ??
-        null;
-      setFileReviewGrades((prev) => ({ ...prev, [filePath]: savedReview }));
-      showToast('Saved to PDF');
-      return true;
-    } catch (err) {
-      console.error('Failed to save PDF:', err);
-      showToast('Error saving PDF');
-      return false;
-    } finally {
-      setIsSaving(false);
-    }
-  }, [filePath, showToast]);
+  const isSavingRef = useRef(false);
+
+  const handleSave = useCallback(
+    async (silent = false): Promise<boolean> => {
+      const targetFile = filePathRef.current;
+      if (!originalBytesRef.current || !targetFile || !window.markpdf) {
+        return false;
+      }
+      if (isSavingRef.current) return false;
+      isSavingRef.current = true;
+      setIsSaving(true);
+      const savedSnapshot = annotationsRef.current;
+      try {
+        const updatedBytes = await saveAnnotationsToPdf(
+          originalBytesRef.current,
+          savedSnapshot
+        );
+        await window.markpdf.writeFile(targetFile, updatedBytes);
+        if (filePathRef.current === targetFile) {
+          originalBytesRef.current = updatedBytes;
+          if (annotationsRef.current === savedSnapshot) {
+            setIsDirty(false);
+          }
+        }
+        const savedReview =
+          savedSnapshot.find((a) => a.type === 'review')?.reviewGrade ?? null;
+        setFileReviewGrades((prev) => ({ ...prev, [targetFile]: savedReview }));
+        if (!silent) {
+          showToast('Saved to PDF');
+        }
+        return true;
+      } catch (err) {
+        console.error('Failed to save PDF:', err);
+        showToast('Error saving PDF');
+        return false;
+      } finally {
+        isSavingRef.current = false;
+        setIsSaving(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Autosave after every committed change; wait until text editing finishes
+  useEffect(() => {
+    if (!isDirty || !filePath || editingId !== null || isSaving) return;
+    const timer = window.setTimeout(() => {
+      handleSave(true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [isDirty, filePath, editingId, isSaving, annotations, handleSave]);
 
   const handleSaveAs = useCallback(async () => {
     if (!originalBytesRef.current || !window.markpdf) return;
@@ -977,8 +1006,12 @@ export const App: React.FC = () => {
       setEditingId(null);
       const trimmed = text.trim();
       if (trimmed.length === 0) {
-        // Remove empty comment cleanly
-        setAnnotations((prev) => prev.filter((a) => a.id !== id));
+        // Remove empty comment cleanly (and mark dirty so deleting an existing comment autosaves)
+        setAnnotations((prev) => {
+          const hadText = prev.some((a) => a.id === id && a.text && a.text.trim().length > 0);
+          if (hadText) setIsDirty(true);
+          return prev.filter((a) => a.id !== id);
+        });
         setSelectedId((curr) => (curr === id ? null : curr));
         return;
       }
@@ -1272,7 +1305,7 @@ export const App: React.FC = () => {
         onZoomChange={setZoom}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onSave={handleSave}
+        onSave={() => handleSave(false)}
       />
 
       <div className="app-body">
@@ -1424,7 +1457,7 @@ export const App: React.FC = () => {
               )
             )
           }
-          onSaveBeforeUpload={handleSave}
+          onSaveBeforeUpload={() => handleSave(true)}
           onNextStudent={() => {
             if (nextStudentFirstFilePath) {
               openPdfPath(nextStudentFirstFilePath);
