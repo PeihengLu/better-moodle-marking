@@ -51,6 +51,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasRenderedRef = useRef(false);
   const [isVisible, setIsVisible] = useState(pageMetrics.pageIndex < 3);
 
   // Normalize display scale so any A4 page (regardless of DPI/resolution) renders
@@ -80,6 +81,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (!isVisible) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let debounceTimer: number | null = null;
 
     const renderPage = async () => {
       try {
@@ -93,16 +95,28 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
         const viewport = page.getViewport({ scale: displayScale * dpr });
 
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${displayWidthPx}px`;
-        canvas.style.height = `${displayHeightPx}px`;
+        const targetWidth = Math.max(1, Math.floor(viewport.width));
+        const targetHeight = Math.max(1, Math.floor(viewport.height));
+
+        // Render onto an offscreen canvas and swap atomically so the visible
+        // canvas never flashes blank white while zooming.
+        const offscreen = document.createElement('canvas');
+        offscreen.width = targetWidth;
+        offscreen.height = targetHeight;
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx) return;
 
         renderTask = page.render({
-          canvasContext: ctx,
+          canvasContext: offCtx,
           viewport,
         });
         await renderTask.promise;
+        if (cancelled) return;
+
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        ctx.drawImage(offscreen, 0, 0);
+        hasRenderedRef.current = true;
       } catch (err: unknown) {
         if (
           err &&
@@ -116,10 +130,19 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       }
     };
 
-    renderPage();
+    if (hasRenderedRef.current) {
+      // While zooming, CSS scales the existing bitmap smoothly at 60fps;
+      // re-render sharp pixels once the pinch/zoom briefly settles.
+      debounceTimer = window.setTimeout(renderPage, 80);
+    } else {
+      renderPage();
+    }
 
     return () => {
       cancelled = true;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
       if (renderTask) {
         try {
           renderTask.cancel();
@@ -132,8 +155,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     pdfDoc,
     pageMetrics.pageIndex,
     displayScale,
-    displayWidthPx,
-    displayHeightPx,
     isVisible,
   ]);
 
@@ -153,6 +174,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     <div className="pdf-page-wrapper" ref={containerRef}>
       <div
         className="pdf-page-surface"
+        data-page-index={pageMetrics.pageIndex}
         style={{
           width: `${displayWidthPx}px`,
           height: `${displayHeightPx}px`,
@@ -167,7 +189,14 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
           onHoverPage(pageMetrics.pageIndex, x, y);
         }}
       >
-        <canvas ref={canvasRef} className="pdf-page-canvas" />
+        <canvas
+          ref={canvasRef}
+          className="pdf-page-canvas"
+          style={{
+            width: `${displayWidthPx}px`,
+            height: `${displayHeightPx}px`,
+          }}
+        />
 
         {/* Active clicked position crosshair pin */}
         {isPinOnThisPage && (

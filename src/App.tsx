@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -217,6 +217,13 @@ export const App: React.FC = () => {
 
   const toastTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingZoomAnchorRef = useRef<{
+    pageIndex: string;
+    u: number;
+    v: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const panStateRef = useRef<{
     startX: number;
     startY: number;
@@ -1262,6 +1269,49 @@ export const App: React.FC = () => {
     [commitAnnotations]
   );
 
+  const captureZoomAnchor = useCallback((clientX: number, clientY: number) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const surfaces = el.querySelectorAll<HTMLElement>('.pdf-page-surface[data-page-index]');
+    if (surfaces.length === 0) return;
+
+    let best: HTMLElement | null = null;
+    let bestDist = Infinity;
+    for (const surface of surfaces) {
+      const rect = surface.getBoundingClientRect();
+      const dy =
+        clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+      const dx =
+        clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
+      const dist = dy * dy + dx * dx;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = surface;
+        if (dist === 0) break;
+      }
+    }
+    if (!best) return;
+    const rect = best.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pageIndex = best.dataset.pageIndex;
+    if (pageIndex === undefined) return;
+
+    pendingZoomAnchorRef.current = {
+      pageIndex,
+      u: (clientX - rect.left) / rect.width,
+      v: (clientY - rect.top) / rect.height,
+      clientX,
+      clientY,
+    };
+  }, []);
+
+  const captureViewportCenterZoomAnchor = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    captureZoomAnchor(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }, [captureZoomAnchor]);
+
   // Listen for Electron menu actions and Finder open-file events
   useEffect(() => {
     if (!window.markpdf) return;
@@ -1292,13 +1342,25 @@ export const App: React.FC = () => {
           handleRedo();
           break;
         case 'zoom-in':
-          setZoom((z) => Math.min(2.5, Number((z + 0.1).toFixed(2))));
+          captureViewportCenterZoomAnchor();
+          setZoom((z) => {
+            const next = Math.min(2.5, Number((z + 0.1).toFixed(2)));
+            savePerPdfSizePref(filePathRef.current, { zoom: next });
+            return next;
+          });
           break;
         case 'zoom-out':
-          setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))));
+          captureViewportCenterZoomAnchor();
+          setZoom((z) => {
+            const next = Math.max(0.4, Number((z - 0.1).toFixed(2)));
+            savePerPdfSizePref(filePathRef.current, { zoom: next });
+            return next;
+          });
           break;
         case 'zoom-reset':
+          captureViewportCenterZoomAnchor();
           setZoom(1);
+          savePerPdfSizePref(filePathRef.current, { zoom: 1 });
           break;
         case 'toggle-sidebar':
           setSidebarOpen((s) => !s);
@@ -1480,6 +1542,26 @@ export const App: React.FC = () => {
     setOverallReview,
   ]);
 
+  // Synchronously adjust scroll position after zoom changes so the anchored
+  // point under the cursor (or viewport center) stays stationary before paint.
+  useLayoutEffect(() => {
+    const anchor = pendingZoomAnchorRef.current;
+    if (!anchor) return;
+    pendingZoomAnchorRef.current = null;
+
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const surface = el.querySelector<HTMLElement>(
+      `.pdf-page-surface[data-page-index="${anchor.pageIndex}"]`
+    );
+    if (!surface) return;
+    const rect = surface.getBoundingClientRect();
+    const newX = rect.left + anchor.u * rect.width;
+    const newY = rect.top + anchor.v * rect.height;
+    el.scrollLeft += newX - anchor.clientX;
+    el.scrollTop += newY - anchor.clientY;
+  }, [zoom]);
+
   // Trackpad pinch-to-zoom support + persist scroll position per PDF
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -1501,9 +1583,12 @@ export const App: React.FC = () => {
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey) {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.06 : 0.94;
+        captureZoomAnchor(e.clientX, e.clientY);
+        const rawDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const clampedDelta = Math.max(-20, Math.min(20, rawDelta));
+        const factor = Math.exp(-clampedDelta * 0.01);
         setZoom((z) => {
-          const next = Math.max(0.4, Math.min(2.5, Number((z * factor).toFixed(3))));
+          const next = Math.max(0.4, Math.min(2.5, Number((z * factor).toFixed(4))));
           savePerPdfSizePref(filePathRef.current, { zoom: next });
           return next;
         });
@@ -1516,7 +1601,7 @@ export const App: React.FC = () => {
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
     };
-  }, []);
+  }, [captureZoomAnchor]);
 
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
@@ -1656,6 +1741,7 @@ export const App: React.FC = () => {
         onChangeColor={handleChangeColor}
         onChangeFontSize={handleChangeFontSize}
         onZoomChange={(nextZoom) => {
+          captureViewportCenterZoomAnchor();
           setZoom(nextZoom);
           savePerPdfSizePref(filePathRef.current, { zoom: nextZoom });
         }}

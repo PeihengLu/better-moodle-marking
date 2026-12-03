@@ -274,9 +274,15 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
         res.downloadedPartialStudents > 0
           ? `, ${res.downloadedPartialStudents} partially marked`
           : '';
-      onToast(
-        `Pulled ${res.downloadedStudents} new${partialNote} (${res.skippedExisting} existing)`
-      );
+      if (res.downloadedStudents === 0 && res.skippedExisting > 0) {
+        onToast(
+          `No new submissions (${res.skippedExisting} already downloaded)`
+        );
+      } else {
+        onToast(
+          `Pulled ${res.downloadedStudents} new${partialNote} (${res.skippedExisting} skipped)`
+        );
+      }
       const pulledGroupId =
         selectedGroupIds.length === 1 ? selectedGroupIds[0] : 0;
       await onOpenPulledFolder(res.destDir, pulledGroupId);
@@ -516,8 +522,8 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
                   onChange={(e) => setOverwriteExisting(e.target.checked)}
                 />
                 <span>
-                  Overwrite existing local student folders (re-pull latest
-                  updates)
+                  Re-download and overwrite existing local student folders
+                  (off by default — only new/late submissions are downloaded)
                 </span>
               </label>
 

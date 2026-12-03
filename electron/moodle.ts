@@ -796,6 +796,44 @@ async function fetchFeedbackFilesForStudent(
   }
 }
 
+/**
+ * Scan an assignment root directory (and immediate group subdirectories) for
+ * already-downloaded student folders (`<Name>_<userid>_assignsubmission_file`)
+ * that contain at least one non-hidden file.
+ */
+async function collectExistingStudentIds(rootDir: string): Promise<Set<number>> {
+  const existingIds = new Set<number>();
+
+  async function scanDir(dir: string, depth: number): Promise<void> {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const fullPath = path.join(dir, entry.name);
+      const match = /_(\d+)_assignsubmission_file$/i.exec(entry.name);
+      if (match) {
+        try {
+          const children = await fs.readdir(fullPath);
+          if (children.some((n) => !n.startsWith('.'))) {
+            existingIds.add(Number(match[1]));
+          }
+        } catch {
+          // ignore unreadable dir
+        }
+      } else if (depth < 2) {
+        await scanDir(fullPath, depth + 1);
+      }
+    }
+  }
+
+  await scanDir(rootDir, 0);
+  return existingIds;
+}
+
 export async function pullAssignmentSubmissions(args: {
   courseId: number;
   assignmentId: number;
@@ -894,6 +932,10 @@ export async function pullAssignmentSubmissions(args: {
 
   await fs.mkdir(assignmentRootDir, { recursive: true });
 
+  const existingStudentIds = overwriteExisting
+    ? new Set<number>()
+    : await collectExistingStudentIds(assignmentRootDir);
+
   const submissions = subsRes.assignments?.[0]?.submissions ?? [];
   let downloadedStudents = 0;
   let downloadedPartialStudents = 0;
@@ -940,6 +982,17 @@ export async function pullAssignmentSubmissions(args: {
           if (f.fileurl) submittedFiles.push(f);
         }
       }
+    }
+
+    // Fast skip: if this student already has a non-empty local submission folder
+    // anywhere under this assignment folder (and overwriteExisting is off),
+    // skip immediately without fetching feedback files or re-downloading.
+    if (!overwriteExisting && existingStudentIds.has(student.id)) {
+      if (submittedFiles.length > 0 || hasGradeRow) {
+        totalMatchingSubmissions++;
+        skippedExisting++;
+      }
+      continue;
     }
 
     // Check for tutor-uploaded feedback files when student has a grade row (e.g. partial mark)
@@ -1033,6 +1086,7 @@ export async function pullAssignmentSubmissions(args: {
     }
 
     if (studentFileCount > 0) {
+      existingStudentIds.add(student.id);
       downloadedStudents++;
       if (usingPartialFeedback) downloadedPartialStudents++;
       downloadedFiles += studentFileCount;
