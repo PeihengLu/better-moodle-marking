@@ -27,6 +27,21 @@ import {
 
 let cachedUpdate: Update | null = null;
 
+function encodeHexUtf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function writeRawFileBytes(filePath: string, data: Uint8Array): Promise<boolean> {
+  return invoke<boolean>('write_file_bytes', data, {
+    headers: { 'x-file-path': encodeHexUtf8(filePath) },
+  });
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -67,10 +82,7 @@ export function installTauriBridge(): void {
     },
 
     writeFile: async (filePath: string, data: Uint8Array) => {
-      return invoke<boolean>('write_file_bytes', {
-        filePath,
-        data: Array.from(data),
-      });
+      return writeRawFileBytes(filePath, data);
     },
 
     saveAsDialog: async (defaultPath: string, data: Uint8Array) => {
@@ -79,10 +91,7 @@ export function installTauriBridge(): void {
         filters: [{ name: 'PDF Documents', extensions: ['pdf'] }],
       });
       if (!dest) return null;
-      await invoke<boolean>('write_file_bytes', {
-        filePath: dest,
-        data: Array.from(data),
-      });
+      await writeRawFileBytes(dest, data);
       return dest;
     },
 

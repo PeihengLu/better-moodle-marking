@@ -848,7 +848,7 @@ export const App: React.FC = () => {
     if (!isDirty || !filePath || editingId !== null || isSaving) return;
     const timer = window.setTimeout(() => {
       handleSave(true);
-    }, 250);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [isDirty, filePath, editingId, isSaving, annotations, handleSave]);
 

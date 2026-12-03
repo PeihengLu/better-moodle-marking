@@ -117,13 +117,41 @@ fn read_file_bytes(file_path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(data))
 }
 
+fn decode_hex_utf8(hex: &str) -> Result<String, String> {
+    if hex.len() % 2 != 0 {
+        return Err("Invalid hex path header".to_string());
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    let raw = hex.as_bytes();
+    for i in (0..raw.len()).step_by(2) {
+        let hi = (raw[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| "Invalid hex char".to_string())?;
+        let lo = (raw[i + 1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "Invalid hex char".to_string())?;
+        bytes.push(((hi << 4) | lo) as u8);
+    }
+    String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 path: {e}"))
+}
+
 #[tauri::command]
-fn write_file_bytes(file_path: String, data: Vec<u8>) -> Result<bool, String> {
+fn write_file_bytes(request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let encoded_path = request
+        .headers()
+        .get("x-file-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing x-file-path header".to_string())?;
+    let file_path = decode_hex_utf8(encoded_path)?;
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.as_slice(),
+        _ => return Err("Expected raw binary payload".to_string()),
+    };
     let path = PathBuf::from(&file_path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
     }
-    fs::write(&path, data).map_err(|e| format!("Failed to write {file_path}: {e}"))?;
+    fs::write(&path, bytes).map_err(|e| format!("Failed to write {file_path}: {e}"))?;
     Ok(true)
 }
 

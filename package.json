@@ -1,6 +1,6 @@
 {
   "name": "better-moodle-marking",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fast macOS & Windows PDF marking and Moodle grading/attendance tool with keyboard shortcuts, LaTeX math comments, and re-editable PDF annotations",
   "main": "dist-electron/main.js",
   "scripts": {
