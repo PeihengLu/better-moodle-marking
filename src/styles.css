@@ -1572,3 +1572,87 @@ body,
   flex-direction: column;
   gap: 6px;
 }
+
+/* Settings & Updates */
+.settings-tb-btn {
+  position: relative;
+}
+
+.settings-update-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2563eb;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+.settings-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-main);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+
+.settings-version-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+.settings-update-card {
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.06);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-update-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-update-notes {
+  margin: 0;
+  font-family: inherit;
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+}
+
+.settings-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.18);
+  overflow: hidden;
+}
+
+.settings-progress-bar {
+  height: 100%;
+  background: #2563eb;
+  transition: width 0.15s ease;
+}
+
+.moodle-dest-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-main);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+

@@ -1,9 +1,12 @@
 {
   "name": "better-moodle-marking",
-  "version": "0.1.2",
-  "description": "Fast macOS PDF marking & Moodle grading/attendance tool with keyboard shortcuts, LaTeX math comments, and re-editable PDF annotations",
+  "version": "0.2.0",
+  "description": "Fast macOS & Windows PDF marking and Moodle grading/attendance tool with keyboard shortcuts, LaTeX math comments, and re-editable PDF annotations",
   "main": "dist-electron/main.js",
   "scripts": {
+    "dev:web": "vite",
+    "dev:tauri": "tauri dev",
+    "build:tauri": "tauri build",
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:web": "vite build",
@@ -49,6 +52,11 @@
     }
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "katex": "^0.19.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
@@ -56,6 +64,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/katex": "^0.16.8",
     "@types/node": "^22.10.0",
     "@types/react": "^18.3.12",

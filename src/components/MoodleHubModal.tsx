@@ -9,10 +9,9 @@ import type {
   MoodleGroup,
   MoodlePullResult,
   MoodlePullStatusFilter,
-  MoodleSiteInfo,
 } from '../types/electron';
 
-export type MoodleHubTab = 'pull' | 'attendance' | 'settings';
+export type MoodleHubTab = 'pull' | 'attendance';
 
 interface MoodleHubModalProps {
   isOpen: boolean;
@@ -26,8 +25,8 @@ interface MoodleHubModalProps {
   loadingCourses: boolean;
   onSelectCourse: (courseId: number) => void;
   onSelectAssignment: (assignmentId: number) => void;
-  onConfigSaved: () => Promise<void>;
   onOpenPulledFolder: (folderPath: string, pulledGroupId?: number) => Promise<void>;
+  onOpenSettings: (tab?: 'general' | 'moodle' | 'updates') => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -54,8 +53,8 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
   loadingCourses,
   onSelectCourse,
   onSelectAssignment,
-  onConfigSaved,
   onOpenPulledFolder,
+  onOpenSettings,
   onClose,
   onToast,
 }) => {
@@ -65,11 +64,6 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
     mobileToken: '',
     attendanceToken: '',
   });
-
-  // Settings tab
-  const [testingConn, setTestingConn] = useState(false);
-  const [siteInfo, setSiteInfo] = useState<MoodleSiteInfo | null>(null);
-  const [connError, setConnError] = useState<string | null>(null);
 
   // Pull tab
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
@@ -110,11 +104,7 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
       if (cfg.markingRootDir) {
         setPullDestDir(cfg.markingRootDir);
       }
-      if (!cfg.baseUrl || !cfg.mobileToken) {
-        setTab('settings');
-      } else {
-        setTab(initialTab);
-      }
+      setTab(initialTab);
     })();
   }, [isOpen, initialTab]);
 
@@ -199,38 +189,6 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
       }
     })();
   }, [isOpen, tab, selectedSessionId]);
-
-  const handleSaveAndTest = async () => {
-    if (!window.markpdf?.moodle) return;
-    setTestingConn(true);
-    setConnError(null);
-    setSiteInfo(null);
-    try {
-      const saved = await window.markpdf.moodle.saveConfig(config);
-      setConfig(saved);
-      const info = await window.markpdf.moodle.testConnection(saved);
-      setSiteInfo(info);
-      onToast(`Connected as ${info.fullname}`);
-      await onConfigSaved();
-    } catch (err) {
-      setConnError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setTestingConn(false);
-    }
-  };
-
-  const handleChoosePullFolder = async () => {
-    if (!window.markpdf?.moodle) return;
-    const chosen = await window.markpdf.moodle.chooseFolder();
-    if (chosen) {
-      setPullDestDir(chosen);
-      const saved = await window.markpdf.moodle.saveConfig({
-        markingRootDir: chosen,
-      });
-      setConfig(saved);
-      await onConfigSaved();
-    }
-  };
 
   const toggleGroupId = (gid: number) => {
     setSelectedGroupIds((prev) =>
@@ -398,16 +356,27 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
           >
             Attendance
           </button>
-          <button
-            type="button"
-            className={`moodle-tab ${tab === 'settings' ? 'active' : ''}`}
-            onClick={() => setTab('settings')}
-          >
-            Setup
-          </button>
         </div>
 
         <div className="moodle-body modal-body">
+          {!config.baseUrl || !config.mobileToken ? (
+            <div className="moodle-section">
+              <div className="moodle-alert error">
+                Moodle is not configured yet. Add your Moodle URL and security
+                tokens in Settings first.
+              </div>
+              <button
+                type="button"
+                className="tb-btn primary moodle-full-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings('moodle');
+                }}
+              >
+                Open Moodle Settings…
+              </button>
+            </div>
+          ) : null}
           {tab === 'pull' && (
             <div className="moodle-section">
               <label className="moodle-field">
@@ -527,27 +496,11 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
                 </span>
               </label>
 
-              <div className="moodle-field">
-                <span>Marking Root Folder</span>
-                <div className="moodle-path-row">
-                  <input
-                    type="text"
-                    readOnly
-                    placeholder="Choose marking root folder…"
-                    value={pullDestDir}
-                  />
-                  <button
-                    type="button"
-                    className="tb-btn"
-                    onClick={handleChoosePullFolder}
-                  >
-                    Choose…
-                  </button>
-                </div>
-                <div className="moodle-hint">
-                  Organised into{' '}
+              <div className="moodle-hint moodle-dest-summary">
+                <span>
+                  Destination:{' '}
                   <code>
-                    &lt;root&gt;/
+                    {pullDestDir || config.markingRootDir || '~/Documents/marking'}/
                     {courses.find((c) => c.id === selectedCourseId)?.shortname ||
                       'course'}
                     /
@@ -555,7 +508,17 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
                       ?.name || 'assignment'}
                     /&lt;group&gt;/
                   </code>
-                </div>
+                </span>
+                <button
+                  type="button"
+                  className="tb-btn"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings('general');
+                  }}
+                >
+                  Change…
+                </button>
               </div>
 
               <button
@@ -709,97 +672,6 @@ export const MoodleHubModal: React.FC<MoodleHubModalProps> = ({
                     ))}
                   </div>
                 </>
-              )}
-            </div>
-          )}
-
-          {tab === 'settings' && (
-            <div className="moodle-section">
-              <label className="moodle-field">
-                <span>Moodle URL</span>
-                <input
-                  type="url"
-                  placeholder="https://moodle.example.edu"
-                  value={config.baseUrl}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, baseUrl: e.target.value }))
-                  }
-                />
-              </label>
-              <label className="moodle-field">
-                <span>Moodle mobile web service token</span>
-                <input
-                  type="password"
-                  placeholder="Paste mobile web service token"
-                  value={config.mobileToken}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, mobileToken: e.target.value }))
-                  }
-                />
-              </label>
-              <label className="moodle-field">
-                <span>Attendance service token</span>
-                <input
-                  type="password"
-                  placeholder="Paste Attendance token"
-                  value={config.attendanceToken}
-                  onChange={(e) =>
-                    setConfig((c) => ({ ...c, attendanceToken: e.target.value }))
-                  }
-                />
-              </label>
-              <div className="moodle-field">
-                <span>Marking Root Folder</span>
-                <div className="moodle-path-row">
-                  <input
-                    type="text"
-                    placeholder="~/Documents/marking"
-                    value={config.markingRootDir ?? ''}
-                    onChange={(e) =>
-                      setConfig((c) => ({
-                        ...c,
-                        markingRootDir: e.target.value,
-                      }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="tb-btn"
-                    onClick={handleChoosePullFolder}
-                  >
-                    Choose…
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="tb-btn primary moodle-full-btn"
-                disabled={testingConn || !config.baseUrl || !config.mobileToken}
-                onClick={handleSaveAndTest}
-              >
-                {testingConn ? 'Testing connection…' : 'Save & Test Connection'}
-              </button>
-
-              <p className="moodle-hint">
-                Stored locally in Application Support (chmod 600), never in git.
-              </p>
-
-              {connError && <div className="moodle-alert error">{connError}</div>}
-              {siteInfo && (
-                <div className="moodle-alert success">
-                  <div>
-                    <strong>{siteInfo.sitename}</strong>
-                  </div>
-                  <div>
-                    Signed in as {siteInfo.fullname} ({siteInfo.username}, id{' '}
-                    {siteInfo.userid})
-                  </div>
-                  <div>
-                    Assign APIs: {siteInfo.assignFunctions.length} · Attendance
-                    APIs: {siteInfo.attendanceFunctions.length}
-                  </div>
-                </div>
               )}
             </div>
           )}

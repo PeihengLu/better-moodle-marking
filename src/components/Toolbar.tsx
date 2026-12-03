@@ -24,10 +24,12 @@ interface ToolbarProps {
   themeMode: 'system' | 'light' | 'dark';
   resolvedTheme: 'light' | 'dark';
   gradePanelOpen: boolean;
+  hasUpdateAvailable?: boolean;
   onToggleSidebar: () => void;
   onCycleTheme: () => void;
   onToggleGradePanel: () => void;
   onOpenMoodleHub: () => void;
+  onOpenSettings: () => void;
   onOpenFile: () => void;
   onOpenFolder: () => void;
   onAddMark: (type: MarkType) => void;
@@ -59,10 +61,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   themeMode,
   resolvedTheme,
   gradePanelOpen,
+  hasUpdateAvailable = false,
   onToggleSidebar,
   onCycleTheme,
   onToggleGradePanel,
   onOpenMoodleHub,
+  onOpenSettings,
   onOpenFile,
   onOpenFolder,
   onAddMark,
@@ -208,7 +212,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             className="tb-btn"
             onClick={onOpenMoodleHub}
-            title="Moodle: Pull Submissions, Attendance & Setup"
+            title="Moodle: Pull Submissions & Attendance"
           >
             Moodle
           </button>
@@ -221,6 +225,20 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             title="Toggle Student Grading Side Panel"
           >
             Grade
+          </button>
+
+          <button
+            type="button"
+            className="tb-btn settings-tb-btn"
+            onClick={onOpenSettings}
+            title={
+              hasUpdateAvailable
+                ? 'Settings (Update available!)'
+                : 'Settings: Marking Folder, Moodle & Updates (⌘,)'
+            }
+          >
+            ⚙ Settings
+            {hasUpdateAvailable && <span className="settings-update-dot" />}
           </button>
 
           <button

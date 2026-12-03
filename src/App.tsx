@@ -25,12 +25,14 @@ import {
 import { Toolbar } from './components/Toolbar';
 import { Sidebar } from './components/Sidebar';
 import { MoodleHubModal, MoodleHubTab } from './components/MoodleHubModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { StudentGradePanel } from './components/StudentGradePanel';
 import type {
   MoodleAssignment,
   MoodleCourse,
   MoodleGroup,
   MoodleStudentGradeInfo,
+  UpdateCheckResult,
 } from './types/electron';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -126,6 +128,9 @@ export const App: React.FC = () => {
   const [gradePanelOpen, setGradePanelOpen] = useState(false);
   const [moodleHubOpen, setMoodleHubOpen] = useState(false);
   const [moodleHubTab, setMoodleHubTab] = useState<MoodleHubTab>('pull');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
   // Shared Moodle state (loaded once, reused across PDF switches)
   const [moodleConfigured, setMoodleConfigured] = useState(false);
@@ -306,6 +311,30 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadMoodleContext();
   }, [loadMoodleContext]);
+
+  // Automatic background update check on startup (if enabled in Settings)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!window.markpdf?.checkForUpdates || !window.markpdf?.moodle) return;
+      try {
+        const cfg = await window.markpdf.moodle.loadConfig();
+        if (cancelled || cfg.autoCheckUpdates === false) return;
+        const res = await window.markpdf.checkForUpdates();
+        if (!cancelled && res.available) {
+          setAvailableUpdate(res);
+          showToast(
+            `Update v${res.version} available — open Settings → Updates to install`
+          );
+        }
+      } catch {
+        // Silent failure on startup (e.g. offline)
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
 
   useEffect(() => {
     if (!moodleCourseId || !window.markpdf?.moodle) return;
@@ -1368,6 +1397,14 @@ export const App: React.FC = () => {
         case 'toggle-theme':
           handleCycleTheme();
           break;
+        case 'open-settings':
+          setSettingsTab('general');
+          setSettingsOpen(true);
+          break;
+        case 'check-updates':
+          setSettingsTab('updates');
+          setSettingsOpen(true);
+          break;
       }
     });
 
@@ -1726,12 +1763,22 @@ export const App: React.FC = () => {
         themeMode={themeMode}
         resolvedTheme={resolvedTheme}
         gradePanelOpen={gradePanelOpen}
+        hasUpdateAvailable={Boolean(availableUpdate?.available)}
         onToggleSidebar={() => setSidebarOpen((s) => !s)}
         onCycleTheme={handleCycleTheme}
         onToggleGradePanel={() => setGradePanelOpen((g) => !g)}
         onOpenMoodleHub={() => {
-          setMoodleHubTab(moodleConfigured ? 'pull' : 'settings');
-          setMoodleHubOpen(true);
+          if (!moodleConfigured) {
+            setSettingsTab('moodle');
+            setSettingsOpen(true);
+          } else {
+            setMoodleHubTab('pull');
+            setMoodleHubOpen(true);
+          }
+        }}
+        onOpenSettings={() => {
+          setSettingsTab(availableUpdate?.available ? 'updates' : 'general');
+          setSettingsOpen(true);
         }}
         onOpenFile={handleOpenFileDialog}
         onOpenFolder={handleOpenFolderDialog}
@@ -1919,8 +1966,8 @@ export const App: React.FC = () => {
             }
           }}
           onOpenSetup={() => {
-            setMoodleHubTab('settings');
-            setMoodleHubOpen(true);
+            setSettingsTab('moodle');
+            setSettingsOpen(true);
           }}
           onClose={() => setGradePanelOpen(false)}
           onToast={showToast}
@@ -1939,9 +1986,28 @@ export const App: React.FC = () => {
         loadingCourses={loadingMoodleCourses}
         onSelectCourse={setMoodleCourseId}
         onSelectAssignment={setMoodleAssignmentId}
-        onConfigSaved={loadMoodleContext}
         onOpenPulledFolder={handleOpenFolderPath}
+        onOpenSettings={(t = 'general') => {
+          setSettingsTab(t);
+          setSettingsOpen(true);
+        }}
         onClose={() => setMoodleHubOpen(false)}
+        onToast={showToast}
+      />
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        initialTab={settingsTab}
+        availableUpdate={availableUpdate}
+        onUpdateFound={setAvailableUpdate}
+        onClose={() => setSettingsOpen(false)}
+        onMarkingRootDirChanged={(newDir) => {
+          setMarkingRootDir(newDir);
+          loadMoodleContext();
+        }}
+        onConfigSaved={() => {
+          loadMoodleContext();
+        }}
         onToast={showToast}
       />
 

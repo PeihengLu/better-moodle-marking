@@ -1,9 +1,11 @@
 # Dependencies
 node_modules/
 
-# Build & Electron packaging outputs
+# Build & packaging outputs
 dist/
 dist-electron/
+src-tauri/target/
+src-tauri/gen/
 release/
 out/
 build/

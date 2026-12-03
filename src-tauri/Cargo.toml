@@ -1,0 +1,34 @@
+[package]
+name = "better-moodle-marking"
+version = "0.2.0"
+description = "Fast macOS & Windows PDF marking and Moodle grading/attendance tool"
+authors = ["Peiheng Lu"]
+edition = "2021"
+
+[lib]
+name = "better_moodle_marking_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+dirs = "6"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

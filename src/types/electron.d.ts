@@ -5,9 +5,18 @@ export interface MoodleConfig {
   mobileToken: string;
   attendanceToken: string;
   markingRootDir?: string;
+  autoCheckUpdates?: boolean;
   defaultCourseId?: number;
   defaultAssignmentId?: number;
   defaultAttendanceId?: number;
+}
+
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  version?: string;
+  notes?: string;
+  date?: string;
 }
 
 export interface MoodleSiteInfo {
@@ -120,6 +129,11 @@ export interface MarkPdfApi {
   getPathForFile: (file: File) => string;
   onMenuAction: (callback: (action: string) => void) => () => void;
   onOpenFilePath: (callback: (filePath: string) => void) => () => void;
+  getAppVersion?: () => Promise<string>;
+  checkForUpdates?: () => Promise<UpdateCheckResult>;
+  installUpdate?: (
+    onProgress?: (downloadedBytes: number, totalBytes: number | null) => void
+  ) => Promise<void>;
   moodle: {
     loadConfig: () => Promise<MoodleConfig>;
     saveConfig: (patch: Partial<MoodleConfig>) => Promise<MoodleConfig>;
