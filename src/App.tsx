@@ -1734,6 +1734,63 @@ export const App: React.FC = () => {
     await openPdfFromBytes(new Uint8Array(buf), file.name);
   };
 
+  const selectedAssignmentGradeMax = useMemo(() => {
+    return moodleAssignments.find((a) => a.id === moodleAssignmentId)?.grade;
+  }, [moodleAssignments, moodleAssignmentId]);
+
+  const currentAssignedGradeLabel = useMemo(() => {
+    if (!filePath || moodleStudents.length === 0) return null;
+    const parts = filePath.split(/[/\\]/);
+    let uid: number | null = null;
+    let folderNameHint: string | null = null;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      const m = parts[i].match(
+        /^(.+?)_(\d+)_assignsubmission_(?:file|onlinetext)$/
+      );
+      if (m) {
+        folderNameHint = m[1];
+        uid = Number(m[2]);
+        break;
+      }
+    }
+    const student =
+      uid !== null
+        ? moodleStudents.find((s) => s.userid === uid)
+        : folderNameHint
+          ? moodleStudents.find(
+              (s) =>
+                s.fullname.toLowerCase() === folderNameHint!.toLowerCase()
+            )
+          : undefined;
+    const raw = student?.currentGrade;
+    if (!raw || raw === '-1.00000') return null;
+    const num = Number(raw);
+    if (Number.isFinite(num)) {
+      if (num <= 0) return null;
+      if (
+        selectedAssignmentGradeMax !== undefined &&
+        selectedAssignmentGradeMax < 0
+      ) {
+        const scaleLabels: Record<number, string> = {
+          10: 'A+',
+          9: 'A',
+          8: 'A-',
+          7: 'B+',
+          6: 'B',
+          5: 'B-',
+          4: 'C+',
+          3: 'C',
+          2: 'D',
+          1: 'N',
+        };
+        const rounded = Math.round(num);
+        return scaleLabels[rounded] ?? String(rounded);
+      }
+      return String(Number(num.toFixed(2)));
+    }
+    return raw;
+  }, [filePath, moodleStudents, selectedAssignmentGradeMax]);
+
   return (
     <div
       className={`app-shell ${isDraggingFile ? 'drag-over' : ''}`}
@@ -1756,6 +1813,8 @@ export const App: React.FC = () => {
         activeColor={activeColor}
         fontSizeA4={toolbarFontSizeA4}
         activeReviewGrade={activeReviewAnnotation?.reviewGrade ?? null}
+        assignedGradeLabel={currentAssignedGradeLabel}
+        hasAnnotations={annotations.length > 0}
         zoom={zoom}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
@@ -1810,6 +1869,8 @@ export const App: React.FC = () => {
               unuploadedFiles={unuploadedFiles}
               currentFileDirty={isDirty}
               isScanningGrades={isScanningGrades}
+              students={moodleStudents}
+              assignmentGradeMax={selectedAssignmentGradeMax}
               onSelectFile={(p) => openPdfPath(p)}
               onPrevFile={() => handleStepFile(-1)}
               onNextFile={() => handleStepFile(1)}

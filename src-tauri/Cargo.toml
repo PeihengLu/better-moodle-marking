@@ -1,6 +1,6 @@
 [package]
 name = "better-moodle-marking"
-version = "0.2.1"
+version = "0.2.2"
 description = "Fast macOS & Windows PDF marking and Moodle grading/attendance tool"
 authors = ["Peiheng Lu"]
 edition = "2021"

@@ -17,6 +17,8 @@ interface ToolbarProps {
   activeColor: string;
   fontSizeA4: number;
   activeReviewGrade: ReviewGrade | null;
+  assignedGradeLabel?: string | null;
+  hasAnnotations?: boolean;
   zoom: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -54,6 +56,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   activeColor,
   fontSizeA4,
   activeReviewGrade,
+  assignedGradeLabel = null,
+  hasAnnotations = false,
   zoom,
   canUndo,
   canRedo,
@@ -123,21 +127,29 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               {isDirty && <span className="dirty-dot" title="Unsaved changes" />}
               <span
                 className={`grade-status-pill ${
-                  activeReviewGrade ? 'graded' : 'ungraded'
+                  assignedGradeLabel
+                    ? 'graded'
+                    : activeReviewGrade || hasAnnotations
+                      ? 'in-progress'
+                      : 'ungraded'
                 }`}
                 title={
-                  activeReviewGrade
-                    ? activeReviewGrade === 'None'
-                      ? 'Graded (no stamp placeholder)'
-                      : `Graded: ${activeReviewGrade}`
-                    : 'Not graded yet — assign an overall review (⇧1–⇧5)'
+                  assignedGradeLabel
+                    ? activeReviewGrade && activeReviewGrade !== 'None'
+                      ? `Graded: ${assignedGradeLabel} · Review: ${activeReviewGrade}`
+                      : `Graded: ${assignedGradeLabel}`
+                    : activeReviewGrade || hasAnnotations
+                      ? activeReviewGrade && activeReviewGrade !== 'None'
+                        ? `In progress (review: ${activeReviewGrade}) — assign a grade in the Grade panel`
+                        : 'In progress — assign a grade in the Grade panel'
+                      : 'Not started yet'
                 }
               >
-                {activeReviewGrade
-                  ? activeReviewGrade === 'None'
-                    ? 'Graded'
-                    : activeReviewGrade
-                  : 'Ungraded'}
+                {assignedGradeLabel
+                  ? `Graded: ${assignedGradeLabel}`
+                  : activeReviewGrade || hasAnnotations
+                    ? 'In Progress'
+                    : 'Ungraded'}
               </span>
             </>
           ) : (
