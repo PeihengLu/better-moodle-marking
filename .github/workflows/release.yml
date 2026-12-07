@@ -65,7 +65,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Better Moodle Marking v__VERSION__'
-          releaseBody: 'Native Tauri release for macOS (Apple Silicon), Windows, and Linux (Debian .deb) with automatic updates.'
+          releaseBody: 'Opens XeLaTeX and merged submission PDFs that previously failed to load. Native builds for macOS (Apple Silicon), Windows, and Linux (Debian .deb), with automatic updates.'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

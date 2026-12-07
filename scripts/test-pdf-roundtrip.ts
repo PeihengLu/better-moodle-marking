@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
 import {
   loadPdfAndAnnotations,
+  preparePdfBytesForPdfLib,
   readReviewGradeFromPdfBytes,
   saveAnnotationsToPdf,
 } from '../src/lib/pdfCodec';
@@ -146,6 +147,35 @@ async function main() {
   assert.equal(detectedGrade, 'None');
   const ungradedGrade = await readReviewGradeFromPdfBytes(initialBytes);
   assert.equal(ungradedGrade, null);
+
+  // 7. Classic xref + stale object stream is renamed; xref-stream files are not.
+  const classicParts = [
+    '%PDF-1.4\n',
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n',
+    '3 0 obj\n<< /Type /ObjStm /N 0 /First 0 /Length 0 >>\nendobj\n',
+  ];
+  const xrefAt = classicParts.join('').length;
+  classicParts.push(
+    'xref\n0 4\n',
+    '0000000000 65535 f \n',
+    'trailer\n<< /Size 4 /Root 1 0 R >>\n',
+    `startxref\n${xrefAt}\n%%EOF\n`
+  );
+  const classic = new TextEncoder().encode(classicParts.join(''));
+  const preparedClassic = new TextDecoder().decode(
+    preparePdfBytesForPdfLib(classic)
+  );
+  assert.equal(preparedClassic.includes('/ObjStm'), false);
+  assert.equal(preparedClassic.includes('/ObjNop'), true);
+
+  const streamOnly = new TextEncoder().encode(
+    '%PDF-1.5\n3 0 obj\n<< /Type /ObjStm /N 0 >>\nendobj\nstartxref\n9\n%%EOF\n'
+  );
+  const preparedStream = new TextDecoder().decode(
+    preparePdfBytesForPdfLib(streamOnly)
+  );
+  assert.equal(preparedStream.includes('/ObjStm'), true);
 
   console.log('PASS: PDF annotation round-trip, A4 multi-resolution scaling, hidden placeholder, and re-editing verified!');
 }

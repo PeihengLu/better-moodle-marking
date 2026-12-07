@@ -21,6 +21,111 @@ import { MathFonts, renderRichTextToPdfOps } from './pdfMath';
 
 const MARKPDF_KEY = PDFName.of('MarkPDF');
 const PAYLOAD_VERSION = 1;
+const OBJ_STM_NAME = asciiBytes('/ObjStm');
+const OBJ_NOP_NAME = asciiBytes('/ObjNop');
+const STARTXREF_MARK = asciiBytes('startxref');
+
+function asciiBytes(text: string): Uint8Array {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+  return out;
+}
+
+function isPdfWhitespace(byte: number): boolean {
+  return (
+    byte === 0 ||
+    byte === 9 ||
+    byte === 10 ||
+    byte === 12 ||
+    byte === 13 ||
+    byte === 32
+  );
+}
+
+function indexOfBytes(
+  haystack: Uint8Array,
+  needle: Uint8Array,
+  from = 0
+): number {
+  const last = haystack.length - needle.length;
+  for (let i = from; i <= last; i++) {
+    let matched = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return i;
+  }
+  return -1;
+}
+
+function lastIndexOfBytes(haystack: Uint8Array, needle: Uint8Array): number {
+  const last = haystack.length - needle.length;
+  for (let i = last; i >= 0; i--) {
+    let matched = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return i;
+  }
+  return -1;
+}
+
+/**
+ * The active xref is a classic table when `startxref` points at the keyword
+ * `xref`. Object streams are not addressable from that table.
+ */
+function activeXrefIsClassicTable(bytes: Uint8Array): boolean {
+  const at = lastIndexOfBytes(bytes, STARTXREF_MARK);
+  if (at < 0) return false;
+  let i = at + STARTXREF_MARK.length;
+  while (i < bytes.length && isPdfWhitespace(bytes[i])) i++;
+  if (i >= bytes.length || bytes[i] < 48 || bytes[i] > 57) return false;
+  let offset = 0;
+  while (i < bytes.length && bytes[i] >= 48 && bytes[i] <= 57) {
+    offset = offset * 10 + (bytes[i] - 48);
+    i++;
+    if (offset > bytes.length) return false;
+  }
+  let j = offset;
+  while (j < bytes.length && isPdfWhitespace(bytes[j])) j++;
+  return (
+    j + 4 <= bytes.length &&
+    bytes[j] === 120 &&
+    bytes[j + 1] === 114 &&
+    bytes[j + 2] === 101 &&
+    bytes[j + 3] === 102
+  );
+}
+
+/**
+ * pdf-lib imports every object stream and lets those objects replace ones
+ * already read from the body. Submissions produced by XeLaTeX (xdvipdfmx)
+ * and some PDF mergers keep a classic xref table as the authority and also
+ * leave a stale object stream behind. That stream overwrites the catalog,
+ * so the page tree points at a content stream and opening throws.
+ * A classic xref table never references object streams, so renaming the
+ * stream type makes pdf-lib keep the real objects. Files whose only xref
+ * is a cross-reference stream are left untouched.
+ */
+export function preparePdfBytesForPdfLib(pdfBytes: Uint8Array): Uint8Array {
+  if (indexOfBytes(pdfBytes, OBJ_STM_NAME) < 0) return pdfBytes;
+  if (!activeXrefIsClassicTable(pdfBytes)) return pdfBytes;
+  const copy = new Uint8Array(pdfBytes);
+  let from = 0;
+  while (from <= copy.length - OBJ_STM_NAME.length) {
+    const at = indexOfBytes(copy, OBJ_STM_NAME, from);
+    if (at < 0) break;
+    copy.set(OBJ_NOP_NAME, at);
+    from = at + OBJ_STM_NAME.length;
+  }
+  return copy;
+}
 
 interface StoredPayload {
   v: number;
@@ -408,7 +513,9 @@ function readPayloadFromAnnot(
 export async function loadPdfAndAnnotations(
   pdfBytes: Uint8Array
 ): Promise<LoadedPdfResult> {
-  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const pdfDoc = await PDFDocument.load(preparePdfBytesForPdfLib(pdfBytes), {
+    ignoreEncryption: true,
+  });
   const pages = pdfDoc.getPages();
   const annotations: MarkAnnotation[] = [];
   const pageMetrics: PageMetrics[] = [];
@@ -484,7 +591,7 @@ export async function saveAnnotationsToPdf(
   originalBytes: Uint8Array,
   annotations: MarkAnnotation[]
 ): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(originalBytes, {
+  const pdfDoc = await PDFDocument.load(preparePdfBytesForPdfLib(originalBytes), {
     ignoreEncryption: true,
   });
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -640,7 +747,7 @@ export async function readReviewGradeFromPdfBytes(
   pdfBytes: Uint8Array
 ): Promise<ReviewGrade | null> {
   try {
-    const pdfDoc = await PDFDocument.load(pdfBytes, {
+    const pdfDoc = await PDFDocument.load(preparePdfBytesForPdfLib(pdfBytes), {
       ignoreEncryption: true,
       updateMetadata: false,
     });

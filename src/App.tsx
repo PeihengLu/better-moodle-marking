@@ -498,8 +498,10 @@ export const App: React.FC = () => {
           await loadPdfAndAnnotations(bytes);
         if (seq !== loadSeqRef.current) return;
 
+        // pdf.js transfers this buffer to the worker. Copy so a view into a
+        // larger ArrayBuffer (pdf-lib's save() result) is not read from offset 0.
         const loadingTask = pdfjsLib.getDocument({
-          data: cleanDisplayBytes,
+          data: new Uint8Array(cleanDisplayBytes),
         });
         const doc = await loadingTask.promise;
         if (seq !== loadSeqRef.current) {
@@ -599,8 +601,9 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (seq === loadSeqRef.current) {
-          console.error('Failed to open PDF:', err);
-          showToast('Failed to open PDF');
+          console.error('Failed to open PDF:', pathLabel, err);
+          const name = pathLabel?.split(/[/\\]/).pop();
+          showToast(name ? `Failed to open ${name}` : 'Failed to open PDF');
         }
       } finally {
         if (seq === loadSeqRef.current) {
@@ -656,8 +659,9 @@ export const App: React.FC = () => {
         const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
         await openPdfFromBytes(bytes, targetPath);
       } catch (err) {
-        console.error('Failed to read PDF:', err);
-        showToast('Failed to open PDF');
+        console.error('Failed to read PDF:', targetPath, err);
+        const name = targetPath.split(/[/\\]/).pop();
+        showToast(name ? `Failed to open ${name}` : 'Failed to open PDF');
         setIsLoadingPdf(false);
       }
     },
